@@ -16,6 +16,7 @@ package nkeys
 import (
 	"bytes"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -181,5 +182,100 @@ func TestCurvePublicEmptyBug(t *testing.T) {
 	_, err = rkp.Open(encrypted, string(epub))
 	if err == nil {
 		t.Fatalf("Expected a failure with empty pub key")
+	}
+}
+
+// Seal and Open must reject curve keys of the wrong length instead of panicking.
+func TestCurveRejectsWrongLengthKeys(t *testing.T) {
+	kp, err := CreateCurveKeys()
+	if err != nil {
+		t.Fatalf("Unexpected error creating curve keys: %v", err)
+	}
+	pub, err := kp.PublicKey()
+	if err != nil {
+		t.Fatalf("Unexpected error retrieving public key: %v", err)
+	}
+	seed, err := kp.Seed()
+	if err != nil {
+		t.Fatalf("Unexpected error retrieving seed: %v", err)
+	}
+	msg := []byte("Hello xkeys!")
+	encrypted, err := kp.Seal(msg, pub)
+	if err != nil {
+		t.Fatalf("Unexpected error on Seal: %v", err)
+	}
+
+	keys := []struct {
+		name string
+		key  string
+	}{
+		{"58 characters", strings.Repeat("A", 58)},
+		{"60 characters", strings.Repeat("A", 60)},
+		{"61 characters", strings.Repeat("A", 61)},
+		{"63 characters", strings.Repeat("A", 63)},
+		{"64 characters", strings.Repeat("A", 64)},
+		{"100 characters", strings.Repeat("A", 100)},
+		{"seed", string(seed)},
+		{"public key with two extra characters", pub + "AA"},
+	}
+	for _, tc := range keys {
+		t.Run(tc.name, func(t *testing.T) {
+			var dest [curveKeyLen]byte
+			if err := decodePubCurveKey(tc.key, dest[:]); err == nil {
+				t.Fatalf("Expected an error from decodePubCurveKey")
+			}
+			if _, err := kp.Seal(msg, tc.key); err != ErrInvalidRecipient {
+				t.Fatalf("Expected %v from Seal but got %v", ErrInvalidRecipient, err)
+			}
+			if _, err := kp.Open(encrypted, tc.key); err != ErrInvalidSender {
+				t.Fatalf("Expected %v from Open but got %v", ErrInvalidSender, err)
+			}
+		})
+	}
+}
+
+// Curve public keys keep the decoding leniency of encoding/base32: line breaks
+// anywhere in the key are ignored.
+func TestCurveKeysWithIgnoredCharacters(t *testing.T) {
+	kp, err := CreateCurveKeys()
+	if err != nil {
+		t.Fatalf("Unexpected error creating curve keys: %v", err)
+	}
+	pub, err := kp.PublicKey()
+	if err != nil {
+		t.Fatalf("Unexpected error retrieving public key: %v", err)
+	}
+	rkp, err := CreateCurveKeys()
+	if err != nil {
+		t.Fatalf("Unexpected error creating curve keys: %v", err)
+	}
+	rpub, err := rkp.PublicKey()
+	if err != nil {
+		t.Fatalf("Unexpected error retrieving public key: %v", err)
+	}
+
+	keys := []struct {
+		name  string
+		amend func(string) string
+	}{
+		{"trailing newline", func(k string) string { return k + "\n" }},
+		{"trailing CRLF", func(k string) string { return k + "\r\n" }},
+		{"newline inside", func(k string) string { return k[:28] + "\n" + k[28:] }},
+	}
+	for _, tc := range keys {
+		t.Run(tc.name, func(t *testing.T) {
+			msg := []byte("Hello xkeys!")
+			encrypted, err := kp.Seal(msg, tc.amend(rpub))
+			if err != nil {
+				t.Fatalf("Unexpected error on Seal: %v", err)
+			}
+			decrypted, err := rkp.Open(encrypted, tc.amend(pub))
+			if err != nil {
+				t.Fatalf("Unexpected error on Open: %v", err)
+			}
+			if !bytes.Equal(decrypted, msg) {
+				t.Fatalf("Expected %q to be %q", decrypted, msg)
+			}
+		})
 	}
 }
