@@ -26,12 +26,18 @@ func testCurve(t *testing.T, kp KeyPair) {
 	if err != nil {
 		t.Fatalf("Unexpected error retrieving seed: %v", err)
 	}
-	_, err = Decode(PrefixByteSeed, seed)
+	alg, _, err := Decode(PrefixByteSeed, seed)
 	if err != nil {
 		t.Fatalf("Expected a proper seed string, got %s with err: %v", seed, err)
 	}
-	if pb, _, err := DecodeSeed(seed); err != nil || pb != PrefixByteCurve {
+	if alg != AlgX25519 {
+		t.Fatalf("Expected AlgX25519, got %v", alg)
+	}
+	if pb, salg, _, err := DecodeSeed(seed); err != nil || pb != PrefixByteCurve || salg != AlgX25519 {
 		t.Fatalf("Expected a proper seed string, got %s", seed)
+	}
+	if kp.Algorithm() != AlgX25519 || kp.Algorithm() == AlgEd25519 || kp.Algorithm().String() != "x25519" {
+		t.Fatalf("Expected Algorithm() = AlgX25519 (\"x25519\"), got %v (%q)", kp.Algorithm(), kp.Algorithm().String())
 	}
 
 	// Check public key
@@ -44,6 +50,13 @@ func testCurve(t *testing.T, kp KeyPair) {
 	}
 	if !IsValidPublicCurveKey(pub) {
 		t.Fatalf("Not a valid public curve key")
+	}
+	id, err := kp.ID()
+	if err != nil {
+		t.Fatalf("Received an error retrieving ID: %v", err)
+	}
+	if id != pub {
+		t.Fatalf("Expected curve ID %q to equal public key %q", id, pub)
 	}
 
 	// Check private key
@@ -177,7 +190,7 @@ func TestCurvePublicEmptyBug(t *testing.T) {
 	}
 	// Check an empty pub key.
 	var empty [curveKeyLen]byte
-	epub, _ := Encode(PrefixByteCurve, empty[:])
+	epub, _ := Encode(PrefixByteCurve, AlgX25519, empty[:])
 
 	_, err = rkp.Open(encrypted, string(epub))
 	if err == nil {

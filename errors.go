@@ -41,6 +41,11 @@ const (
 	ErrInvalidNKeyOperation     = nkeysError("nkeys: only curve key can seal/open")
 	ErrCannotOpen               = nkeysError("nkeys: cannot open no private curve key available")
 	ErrCannotSeal               = nkeysError("nkeys: cannot seal no private curve key available")
+	ErrInvalidAlgorithm         = nkeysError("nkeys: invalid algorithm")
+	ErrInvalidID                = nkeysError("nkeys: invalid key ID")
+	ErrKeyIDMismatch            = nkeysError("nkeys: public key does not match ID")
+	ErrKeyIDNotPublicKey        = nkeysError("nkeys: key ID is not a public key")
+	ErrCustomEntropyFIPS        = nkeysError("nkeys: custom entropy reader is not allowed in FIPS 140-3 only mode")
 )
 
 type nkeysError string

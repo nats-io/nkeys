@@ -1,4 +1,4 @@
-// Copyright 2022-2024 The NATS Authors
+// Copyright 2022-2026 The NATS Authors
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
@@ -36,7 +36,8 @@ const (
 )
 
 type ckp struct {
-	seed [curveKeyLen]byte // Private raw key.
+	seed  [curveKeyLen]byte // Private raw key.
+	wiped bool
 }
 
 // CreateCurveKeys will create a Curve typed KeyPair.
@@ -58,11 +59,12 @@ func CreateCurveKeysWithRand(rr io.Reader) (KeyPair, error) {
 
 // Will create a curve key pair from seed.
 func FromCurveSeed(seed []byte) (KeyPair, error) {
-	pb, raw, err := DecodeSeed(seed)
+	pb, alg, raw, err := DecodeSeed(seed)
 	if err != nil {
 		return nil, err
 	}
-	if pb != PrefixByteCurve || len(raw) != curveKeyLen {
+	defer clear(raw)
+	if pb != PrefixByteCurve || alg != AlgX25519 || len(raw) != curveKeyLen {
 		return nil, ErrInvalidCurveSeed
 	}
 	var kp ckp
@@ -70,22 +72,44 @@ func FromCurveSeed(seed []byte) (KeyPair, error) {
 	return &kp, nil
 }
 
+// Algorithm returns the cryptographic algorithm of this curve KeyPair.
+func (pair *ckp) Algorithm() Alg {
+	if pair.wiped {
+		return AlgUnknown
+	}
+	return AlgX25519
+}
+
 // Seed will return the encoded seed.
 func (pair *ckp) Seed() ([]byte, error) {
-	return EncodeSeed(PrefixByteCurve, pair.seed[:])
+	if pair.wiped {
+		return nil, ErrInvalidCurveKey
+	}
+	return EncodeSeed(PrefixByteCurve, AlgX25519, pair.seed[:])
 }
 
 // PublicKey will return the encoded public key.
 func (pair *ckp) PublicKey() (string, error) {
+	if pair.wiped {
+		return "", ErrInvalidCurveKey
+	}
 	var pub [curveKeyLen]byte
 	curve25519.ScalarBaseMult(&pub, &pair.seed)
-	key, err := Encode(PrefixByteCurve, pub[:])
+	key, err := Encode(PrefixByteCurve, AlgX25519, pub[:])
 	return string(key), err
+}
+
+// ID returns the canonical identifier for this curve KeyPair (same as PublicKey for X25519).
+func (pair *ckp) ID() (string, error) {
+	return pair.PublicKey()
 }
 
 // PrivateKey will return the encoded private key.
 func (pair *ckp) PrivateKey() ([]byte, error) {
-	return Encode(PrefixBytePrivate, pair.seed[:])
+	if pair.wiped {
+		return nil, ErrInvalidCurveKey
+	}
+	return Encode(PrefixBytePrivate, AlgX25519, pair.seed[:])
 }
 
 func decodePubCurveKey(src string, dest []byte) error {
@@ -132,6 +156,9 @@ func (pair *ckp) Seal(input []byte, recipient string) ([]byte, error) {
 }
 
 func (pair *ckp) SealWithRand(input []byte, recipient string, rr io.Reader) ([]byte, error) {
+	if pair.wiped {
+		return nil, ErrInvalidCurveKey
+	}
 	var (
 		rpub  [curveKeyLen]byte
 		nonce [curveNonceLen]byte
@@ -151,6 +178,9 @@ func (pair *ckp) SealWithRand(input []byte, recipient string, rr io.Reader) ([]b
 }
 
 func (pair *ckp) Open(input []byte, sender string) ([]byte, error) {
+	if pair.wiped {
+		return nil, ErrInvalidCurveKey
+	}
 	if len(input) <= vlen+curveNonceLen {
 		return nil, ErrInvalidEncrypted
 	}
@@ -175,9 +205,10 @@ func (pair *ckp) Open(input []byte, sender string) ([]byte, error) {
 	return decrypted, nil
 }
 
-// Wipe will randomize the contents of the secret key
+// Wipe will randomize the contents of the secret key and invalidate the KeyPair.
 func (pair *ckp) Wipe() {
 	io.ReadFull(rand.Reader, pair.seed[:])
+	pair.wiped = true
 }
 
 func (pair *ckp) Sign(_ []byte) ([]byte, error) {

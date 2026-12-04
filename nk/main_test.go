@@ -1,0 +1,176 @@
+// Copyright 2026 The NATS Authors
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/nats-io/nkeys"
+)
+
+func buildNK(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "nk")
+	cmd := exec.Command("go", "build", "-o", bin, ".")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go build nk failed: %v\n%s", err, out)
+	}
+	return bin
+}
+
+func TestNKGenSignVerifyAndOutputs(t *testing.T) {
+	bin := buildNK(t)
+	dir := t.TempDir()
+	msgFile := filepath.Join(dir, "msg.txt")
+	if err := os.WriteFile(msgFile, []byte("hello post-quantum nk"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name    string
+		algFlag string
+		wantAlg nkeys.Alg
+	}{
+		{"default", "", nkeys.AlgMLDSA44},
+		{"ml-dsa-44", "ml-dsa-44", nkeys.AlgMLDSA44},
+		{"ml-dsa-65", "ml-dsa-65", nkeys.AlgMLDSA65},
+		{"ml-dsa-87", "ml-dsa-87", nkeys.AlgMLDSA87},
+		{"ed25519", "ed25519", nkeys.AlgEd25519},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			args := []string{"-gen", "user", "-idout", "-pubout"}
+			if tc.algFlag != "" {
+				args = append(args, "-alg", tc.algFlag)
+			}
+			out, err := exec.Command(bin, args...).CombinedOutput()
+			if err != nil {
+				t.Fatalf("nk %v failed: %v\n%s", args, err, out)
+			}
+			lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+			if len(lines) != 3 {
+				t.Fatalf("expected 3 output lines (seed, id, pub), got %d:\n%s", len(lines), out)
+			}
+			seed, id, pub := lines[0], lines[1], lines[2]
+			if got := nkeys.Algorithm(seed); got != tc.wantAlg {
+				t.Fatalf("Algorithm(seed) = %v, want %v", got, tc.wantAlg)
+			}
+			if !nkeys.IsValidUserID(id) {
+				t.Fatalf("expected valid user ID, got %q", id)
+			}
+			if !nkeys.IsValidPublicUserKey(pub) {
+				t.Fatalf("expected valid public user key, got %q", pub)
+			}
+			if err := nkeys.MatchPublicKeyToID(pub, id); err != nil {
+				t.Fatalf("MatchPublicKeyToID failed: %v", err)
+			}
+
+			seedFile := filepath.Join(dir, tc.name+".seed")
+			pubFile := filepath.Join(dir, tc.name+".pub")
+			sigFile := filepath.Join(dir, tc.name+".sig")
+			if err := os.WriteFile(seedFile, []byte(seed+"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(pubFile, []byte(pub+"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			// Sign with -inkey
+			sigOut, err := exec.Command(bin, "-sign", msgFile, "-inkey", seedFile).CombinedOutput()
+			if err != nil {
+				t.Fatalf("nk -sign failed: %v\n%s", err, sigOut)
+			}
+			if err := os.WriteFile(sigFile, sigOut, 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			// Verify with -pubin
+			verOut, err := exec.Command(bin, "-verify", msgFile, "-pubin", pubFile, "-sigfile", sigFile).CombinedOutput()
+			if err != nil {
+				t.Fatalf("nk -verify failed: %v\n%s", err, verOut)
+			}
+			if !strings.Contains(string(verOut), "Verified OK") {
+				t.Fatalf("expected Verified OK, got %q", verOut)
+			}
+
+			// Derive ID from -pubin
+			idOut, err := exec.Command(bin, "-pubin", pubFile, "-idout").CombinedOutput()
+			if err != nil {
+				t.Fatalf("nk -pubin -idout failed: %v\n%s", err, idOut)
+			}
+			if strings.TrimSpace(string(idOut)) != id {
+				t.Fatalf("derived ID = %q, want %q", strings.TrimSpace(string(idOut)), id)
+			}
+
+			// Also verify reading from a combined multi-line file (ID + pub + seed) picks the right key.
+			combinedFile := filepath.Join(dir, tc.name+".combined")
+			if err := os.WriteFile(combinedFile, []byte(id+"\n"+pub+"\n"+seed+"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			sigCombined, err := exec.Command(bin, "-sign", msgFile, "-inkey", combinedFile).CombinedOutput()
+			if err != nil {
+				t.Fatalf("nk -sign from combined file failed: %v\n%s", err, sigCombined)
+			}
+			sigCombinedFile := filepath.Join(dir, tc.name+".combined.sig")
+			if err := os.WriteFile(sigCombinedFile, sigCombined, 0600); err != nil {
+				t.Fatal(err)
+			}
+			verCombined, err := exec.Command(bin, "-verify", msgFile, "-pubin", combinedFile, "-sigfile", sigCombinedFile).CombinedOutput()
+			if err != nil || !strings.Contains(string(verCombined), "Verified OK") {
+				t.Fatalf("nk -verify from combined file failed: %v\n%s", err, verCombined)
+			}
+
+			// Export PEM + ID together from -inkey
+			privPEMAndID, err := exec.Command(bin, "-inkey", seedFile, "-pem", "-idout").CombinedOutput()
+			if err != nil {
+				t.Fatalf("nk -inkey -pem -idout failed: %v\n%s", err, privPEMAndID)
+			}
+			if !strings.Contains(string(privPEMAndID), "-----BEGIN PRIVATE KEY-----") || !strings.Contains(string(privPEMAndID), id) {
+				t.Fatalf("nk -inkey -pem -idout missing PEM or ID:\n%s", privPEMAndID)
+			}
+			if _, err := nkeys.FromPrivateKeyPEM(nkeys.PrefixByteUser, privPEMAndID); err != nil {
+				t.Fatalf("FromPrivateKeyPEM failed: %v", err)
+			}
+			pubPEM, err := exec.Command(bin, "-pubin", pubFile, "-pem").CombinedOutput()
+			if err != nil {
+				t.Fatalf("nk -pubin -pem failed: %v\n%s", err, pubPEM)
+			}
+			if _, err := nkeys.FromPublicKeyPEM(nkeys.PrefixByteUser, pubPEM); err != nil {
+				t.Fatalf("FromPublicKeyPEM failed: %v", err)
+			}
+		})
+	}
+}
+
+func TestNKVanitySingleCPU(t *testing.T) {
+	bin := buildNK(t)
+	cmd := exec.Command(bin, "-gen", "user", "-pre", "A")
+	cmd.Env = append(os.Environ(), "GOMAXPROCS=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("nk vanity (GOMAXPROCS=1) failed: %v\n%s", err, out)
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 lines (seed, id), got %d:\n%s", len(lines), out)
+	}
+	if !strings.HasPrefix(lines[1], "UPQ2") || lines[1][5] != 'A' {
+		t.Fatalf("unexpected vanity PQ ID: %q", lines[1])
+	}
+}

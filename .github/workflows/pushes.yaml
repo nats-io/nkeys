@@ -94,7 +94,7 @@ jobs:
       - name: Run Basic Tests
         id: tests
         run: |
-          go test -v -vet=off --race --failfast
+          go test -v -vet=off --race --failfast . ./nk
 
       - name: Run FIPS 140-3 Only-Mode Tests
         id: fips-tests
