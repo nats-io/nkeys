@@ -17,7 +17,11 @@
 // and classical X25519 (xkv1) curve keys.
 package nkeys
 
-import "io"
+import (
+	"bytes"
+	"io"
+	"strings"
+)
 
 // Version is our current version
 const Version = "0.5.0"
@@ -75,9 +79,10 @@ func CreateOperator() (KeyPair, error) {
 }
 
 // FromPublicKey will create a KeyPair capable of verifying signatures from a full encoded public key.
-// Passing a post-quantum hash ID returns ErrKeyIDNotPublicKey.
+// Leading and trailing whitespace is trimmed to support file/environment inputs; embedded whitespace
+// is rejected. Passing a post-quantum hash ID returns ErrKeyIDNotPublicKey.
 func FromPublicKey(public string) (KeyPair, error) {
-	prefix, alg, key, mldsaPub, _, err := decodePublicKey(public)
+	prefix, alg, key, mldsaPub, _, err := decodePublicKey(strings.TrimSpace(public))
 	if err != nil {
 		return nil, err
 	}
@@ -85,17 +90,20 @@ func FromPublicKey(public string) (KeyPair, error) {
 }
 
 // FromSeed will create a KeyPair from an encoded signing or curve seed.
+// Leading and trailing whitespace is trimmed to support file/environment inputs; embedded whitespace
+// is rejected.
 func FromSeed(seed []byte) (KeyPair, error) {
-	prefix, alg, raw, err := DecodeSeed(seed)
+	trimmed := bytes.TrimSpace(seed)
+	prefix, alg, raw, err := DecodeSeed(trimmed)
 	if err != nil {
 		return nil, err
 	}
 	defer clear(raw)
 
 	if prefix == PrefixByteCurve {
-		return FromCurveSeed(seed)
+		return FromCurveSeed(trimmed)
 	}
-	cp := append([]byte(nil), seed...)
+	cp := append([]byte(nil), trimmed...)
 	pair, err := newKP(prefix, alg, raw, cp)
 	if err != nil {
 		return nil, err

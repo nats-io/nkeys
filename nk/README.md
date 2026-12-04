@@ -20,14 +20,13 @@ Show version.
 
 `-gen type`
 
-Create an NKey seed of the given type. Type can be **user**, **account**, **server**, **cluster**, **operator**, **curve**, or **x25519**.
+Create an NKey seed of the given type. Type can be **user**, **account**, **server**, **cluster**, **operator**, or **curve**.
 
 `-alg alg`
 
 Algorithm to use with `-gen`: **ml-dsa-44**, **ml-dsa-65**, **ml-dsa-87**, **ed25519**, **xwing-ml-dsa-44**, or **x25519**.
 - Signing types (`user`, `account`, `server`, `cluster`, `operator`) default to **ml-dsa-44**.
-- `curve` defaults to **xwing-ml-dsa-44**.
-- `x25519` defaults to **x25519**.
+- `curve` defaults to **xwing-ml-dsa-44** (pass `-alg x25519` for classical X25519).
 
 `-sign file`
 
@@ -109,7 +108,7 @@ UPQ2RSQ2A4EXFRD4A5SX6TABRQH7HDU5QEANGPMO5VNKNLFGAX64RPJW2JBQ
 
 # Post-quantum XKey (defaults to xwing-ml-dsa-44) vs. classical X25519
 > nk -gen curve -idout
-> nk -gen x25519 -pubout
+> nk -gen curve -alg x25519 -pubout
 ```
 
 ### Export Standard PEM Format

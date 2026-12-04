@@ -170,7 +170,8 @@ PEM/PKIX helpers support `AlgEd25519`, `AlgMLDSA44`, `AlgMLDSA65`, `AlgMLDSA87`,
   - `EncodeSeed(public PrefixByte, alg Alg, src []byte) ([]byte, error)`
   - `DecodeSeed(src []byte) (PrefixByte, Alg, []byte, error)`
   - `FromRawSeed(prefix PrefixByte, alg Alg, rawSeed []byte) (KeyPair, error)`
-- **Strict canonical Base32 decoding**: Non-canonical trailing pad bits, lowercase input, embedded or trailing whitespace/newlines (including trailing `\n` from raw file reads in `FromSeed`/`FromPublicKey`), and trailing incomplete Base32 fragments are rejected. *(Legacy `xkv1` `Seal`/`Open` retains CR/LF stripping on `AlgX25519` peer public keys for backward compatibility, though `IsValidPublicCurveKey` and `FromPublicKey` require canonical input.)*
+- **Strict canonical Base32 decoding**: Wire and validation APIs (`Decode`, `DecodeSeed`, `IsValidEncoding`, `IsValidPublic*Key`, `IsValid*ID`, `IDFromPublicKey`, `MatchPublicKeyToID`) reject non-canonical trailing pad bits, lowercase input, any whitespace/newlines, and trailing incomplete Base32 fragments. To keep file and environment loading ergonomic, `FromSeed`, `FromCurveSeed`, and `FromPublicKey` trim leading/trailing whitespace before canonical validation (embedded whitespace is still rejected). *(Legacy `xkv1` `Seal`/`Open` retains CR/LF stripping on `AlgX25519` peer public keys for backward compatibility.)*
+- **`PrefixByteCurve.String()`**: Now returns `"curve"` (previously `"x25519"`).
 
 ## License
 

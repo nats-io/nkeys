@@ -218,14 +218,9 @@ func buildTestVectors(t *testing.T, existingXKeyCTs map[string]string) testVecto
 			idHdrLen = 3
 		}
 
-		role := s.prefix.String()
-		if s.prefix == PrefixByteCurve {
-			role = "curve"
-		}
-
 		v := keyVector{
 			Name:          s.name,
-			Role:          role,
+			Role:          s.prefix.String(),
 			PrefixByte:    byte(s.prefix),
 			Alg:           s.alg.String(),
 			AlgCode:       byte(s.alg),

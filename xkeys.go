@@ -211,8 +211,10 @@ func createCurvePairWithAlgAndRand(alg Alg, rr io.Reader) (KeyPair, error) {
 }
 
 // FromCurveSeed creates a curve KeyPair from an encoded curve seed (SX... or SXPQW...).
+// Leading and trailing whitespace is trimmed to support file/environment inputs; embedded whitespace
+// is rejected.
 func FromCurveSeed(seed []byte) (KeyPair, error) {
-	pb, alg, raw, err := DecodeSeed(seed)
+	pb, alg, raw, err := DecodeSeed(bytes.TrimSpace(seed))
 	if err != nil {
 		return nil, err
 	}

@@ -39,8 +39,8 @@ const defaultVanMax = 10_000_000
 func usage() {
 	log.Fatalf(`Usage: nk [options]
     -v                    Show version
-    -gen <type>           Generate key for [user|account|server|cluster|operator|curve|x25519]
-    -alg <alg>            Algorithm for -gen: [ml-dsa-44|ml-dsa-65|ml-dsa-87|ed25519|xwing-ml-dsa-44|x25519] (default ml-dsa-44; xwing-ml-dsa-44 for curve; x25519 for x25519)
+    -gen <type>           Generate key for [user|account|server|cluster|operator|curve]
+    -alg <alg>            Algorithm for -gen: [ml-dsa-44|ml-dsa-65|ml-dsa-87|ed25519|xwing-ml-dsa-44|x25519] (default ml-dsa-44; xwing-ml-dsa-44 for curve)
     -sign <file>          Sign <file> with -inkey <keyfile>
     -verify <file>        Verify <file> with -inkey <keyfile> or -pubin <public> and -sigfile <file>
     -inkey <file>         Input seed file
@@ -89,7 +89,7 @@ func main() {
 	// Create Key
 	if *keyType != "" {
 		pre := preForType(*keyType)
-		alg := algForFlag(*keyType, pre, *algName)
+		alg := algForFlag(pre, *algName)
 		if *pemOut && alg == nkeys.AlgXWingMLDSA44 {
 			log.Fatalf("-pem is not supported for %s", alg)
 		}
@@ -326,27 +326,19 @@ func preForType(keyType string) nkeys.PrefixByte {
 		return nkeys.PrefixByteCluster
 	case "operator":
 		return nkeys.PrefixByteOperator
-	case "curve", "x25519":
+	case "curve":
 		return nkeys.PrefixByteCurve
 	default:
-		log.Fatalf("Usage: nk -gen [user|account|server|cluster|operator|curve|x25519]\n")
+		log.Fatalf("Usage: nk -gen [user|account|server|cluster|operator|curve]\n")
 	}
 	return nkeys.PrefixByteUnknown
 }
 
-func algForFlag(keyType string, pre nkeys.PrefixByte, algName string) nkeys.Alg {
+func algForFlag(pre nkeys.PrefixByte, algName string) nkeys.Alg {
 	algName = strings.ToLower(strings.TrimSpace(algName))
 	if pre == nkeys.PrefixByteCurve {
-		if strings.EqualFold(keyType, "x25519") && algName != "" && algName != "x25519" {
-			log.Fatalf("-gen x25519 cannot be combined with -alg %q (use -gen curve -alg %s)", algName, algName)
-		}
 		switch algName {
-		case "":
-			if strings.EqualFold(keyType, "x25519") {
-				return nkeys.AlgX25519
-			}
-			return nkeys.AlgXWingMLDSA44
-		case "xwing-ml-dsa-44", "xwing", "x-wing":
+		case "", "xwing-ml-dsa-44", "xwing", "x-wing":
 			return nkeys.AlgXWingMLDSA44
 		case "x25519":
 			return nkeys.AlgX25519

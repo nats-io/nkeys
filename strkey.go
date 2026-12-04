@@ -872,7 +872,7 @@ func (p PrefixByte) String() string {
 	case PrefixBytePrivate:
 		return "private"
 	case PrefixByteCurve:
-		return "x25519"
+		return "curve"
 	}
 	return "unknown"
 }

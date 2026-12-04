@@ -676,7 +676,7 @@ func TestStrkeyAndPublicEdgeCases(t *testing.T) {
 		{PrefixByteUser, "user"},
 		{PrefixByteSeed, "seed"},
 		{PrefixBytePrivate, "private"},
-		{PrefixByteCurve, "x25519"},
+		{PrefixByteCurve, "curve"},
 		{PrefixByteUnknown, "unknown"},
 	} {
 		if got := tc.p.String(); got != tc.want {
@@ -897,6 +897,58 @@ func TestStrkeyAndPublicEdgeCases(t *testing.T) {
 	for _, alg := range []Alg{AlgEd25519, AlgMLDSA44} {
 		if got, err := CreatePairWithAlgAndRand(PrefixByteUser, alg, bytes.NewReader([]byte{1, 2, 3})); err == nil || got != nil {
 			t.Fatalf("CreatePairWithAlgAndRand(%v, short) = (%v, %v), want (nil, err)", alg, got, err)
+		}
+	}
+
+	// Leading/trailing whitespace (e.g. LF/CRLF from file reads) is trimmed by FromSeed,
+	// FromCurveSeed, and FromPublicKey, while embedded whitespace and wire validators stay strict.
+	for _, pair := range []KeyPair{kp, edKP, ckp} {
+		s, _ := pair.Seed()
+		p, _ := pair.PublicKey()
+		id, _ := pair.ID()
+
+		wrappedSeed := append(append([]byte(" \t\r\n"), s...), '\r', '\n', ' ')
+		gotFromSeed, err := FromSeed(wrappedSeed)
+		if err != nil {
+			t.Fatalf("FromSeed(trimmed %v): %v", pair.Algorithm(), err)
+		}
+		gotSeed, _ := gotFromSeed.Seed()
+		if !bytes.Equal(gotSeed, s) {
+			t.Fatalf("FromSeed stored non-canonical seed: %q != %q", gotSeed, s)
+		}
+		if pair.Algorithm() == AlgXWingMLDSA44 || pair.Algorithm() == AlgX25519 {
+			if _, err := FromCurveSeed(wrappedSeed); err != nil {
+				t.Fatalf("FromCurveSeed(trimmed %v): %v", pair.Algorithm(), err)
+			}
+		}
+
+		gotFromPub, err := FromPublicKey(" \n" + p + "\r\n ")
+		if err != nil {
+			t.Fatalf("FromPublicKey(trimmed %v): %v", pair.Algorithm(), err)
+		}
+		if gotPub, _ := gotFromPub.PublicKey(); gotPub != p {
+			t.Fatalf("FromPublicKey returned non-canonical pub")
+		}
+
+		// Embedded newline must still fail in FromSeed / FromPublicKey.
+		embeddedSeed := append(append([]byte(nil), s[:10]...), '\n')
+		embeddedSeed = append(embeddedSeed, s[10:]...)
+		if _, err := FromSeed(embeddedSeed); err == nil {
+			t.Fatalf("FromSeed(%v) unexpectedly accepted embedded newline", pair.Algorithm())
+		}
+		if _, err := FromPublicKey(p[:10] + "\n" + p[10:]); err == nil {
+			t.Fatalf("FromPublicKey(%v) unexpectedly accepted embedded newline", pair.Algorithm())
+		}
+
+		// Strict wire/ID validators must still reject trailing newlines.
+		if IsValidPublicKey(p + "\n") {
+			t.Fatalf("IsValidPublicKey(%v) unexpectedly accepted trailing newline", pair.Algorithm())
+		}
+		if IsValidID(id + "\n") {
+			t.Fatalf("IsValidID(%v) unexpectedly accepted trailing newline", pair.Algorithm())
+		}
+		if _, _, _, err := DecodeSeed(append(append([]byte(nil), s...), '\n')); err == nil {
+			t.Fatalf("DecodeSeed(%v) unexpectedly accepted trailing newline", pair.Algorithm())
 		}
 	}
 }

@@ -186,7 +186,6 @@ func TestNKGenCurveAlgorithms(t *testing.T) {
 	}{
 		{"curve-default", []string{"-gen", "curve", "-idout", "-pubout"}, nkeys.AlgXWingMLDSA44, "XPQW"},
 		{"curve-x25519-flag", []string{"-gen", "curve", "-alg", "x25519", "-idout", "-pubout"}, nkeys.AlgX25519, "X"},
-		{"x25519-shorthand", []string{"-gen", "x25519", "-idout", "-pubout"}, nkeys.AlgX25519, "X"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -228,10 +227,10 @@ func TestNKCurveEdgeCasesAndEntropy(t *testing.T) {
 		t.Fatalf("unexpected error for -gen curve -pem: %s", out)
 	}
 
-	// -gen x25519 -alg xwing-ml-dsa-44 must be rejected.
-	out, err = exec.Command(bin, "-gen", "x25519", "-alg", "xwing-ml-dsa-44").CombinedOutput()
+	// -gen x25519 must be rejected (use -gen curve -alg x25519).
+	out, err = exec.Command(bin, "-gen", "x25519").CombinedOutput()
 	if err == nil {
-		t.Fatalf("expected -gen x25519 -alg xwing-ml-dsa-44 to fail, got:\n%s", out)
+		t.Fatalf("expected -gen x25519 to fail, got:\n%s", out)
 	}
 
 	// -gen curve -pre A must match XPQW after the 5-char header.
@@ -244,15 +243,15 @@ func TestNKCurveEdgeCasesAndEntropy(t *testing.T) {
 		t.Fatalf("unexpected curve vanity output:\n%s", out)
 	}
 
-	// -gen x25519 -e <file> must actually use the supplied entropy file.
+	// -gen curve -alg x25519 -e <file> must actually use the supplied entropy file.
 	rawSeed := bytes.Repeat([]byte{0x42}, 32)
 	entFile := filepath.Join(dir, "ent.bin")
 	if err := os.WriteFile(entFile, rawSeed, 0600); err != nil {
 		t.Fatal(err)
 	}
-	out, err = exec.Command(bin, "-gen", "x25519", "-e", entFile, "-pubout").CombinedOutput()
+	out, err = exec.Command(bin, "-gen", "curve", "-alg", "x25519", "-e", entFile, "-pubout").CombinedOutput()
 	if err != nil {
-		t.Fatalf("-gen x25519 -e failed: %v\n%s", err, out)
+		t.Fatalf("-gen curve -alg x25519 -e failed: %v\n%s", err, out)
 	}
 	lines = strings.Split(strings.TrimSpace(string(out)), "\n")
 	if len(lines) != 2 {
@@ -264,7 +263,7 @@ func TestNKCurveEdgeCasesAndEntropy(t *testing.T) {
 	}
 	wantPub, _ := wantKP.PublicKey()
 	if lines[1] != wantPub {
-		t.Fatalf("-gen x25519 -e did not use entropy file: got %q, want %q", lines[1], wantPub)
+		t.Fatalf("-gen curve -alg x25519 -e did not use entropy file: got %q, want %q", lines[1], wantPub)
 	}
 
 	// Vanity generation with an exhausted entropy file must surface the read error,
