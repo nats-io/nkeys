@@ -849,3 +849,72 @@ func TestCurveXPQWMalformedPublicKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestCurveErrorPaths(t *testing.T) {
+	// FromCurveSeed errors: invalid seed and non-curve seed.
+	if kp, err := FromCurveSeed([]byte("not-a-seed")); err == nil || kp != nil {
+		t.Fatalf("FromCurveSeed(bad) = (%v, %v), want (nil, err)", kp, err)
+	}
+	user, _ := CreateUser()
+	userSeed, _ := user.Seed()
+	if kp, err := FromCurveSeed(userSeed); !errors.Is(err, ErrInvalidCurveSeed) || kp != nil {
+		t.Fatalf("FromCurveSeed(user) = (%v, %v), want (nil, %v)", kp, err, ErrInvalidCurveSeed)
+	}
+	if kp, err := createCurvePairWithAlgAndRand(AlgMLDSA44, nil); !errors.Is(err, ErrInvalidAlgorithm) || kp != nil {
+		t.Fatalf("createCurvePairWithAlgAndRand(MLDSA44) = (%v, %v), want (nil, %v)", kp, err, ErrInvalidAlgorithm)
+	}
+
+	// xkv1 sealV1 and openV1 edge cases (nil reader, short reader, bad recipient/sender, short/tampered ct).
+	v1, err := CreatePairWithAlg(PrefixByteCurve, AlgX25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1Pub, _ := v1.PublicKey()
+	ct1, err := v1.SealWithRand([]byte("hello"), v1Pub, nil)
+	if err != nil {
+		t.Fatalf("v1 SealWithRand(nil): %v", err)
+	}
+	if pt, err := v1.Open(ct1, v1Pub); err != nil || string(pt) != "hello" {
+		t.Fatalf("v1 Open: (%q, %v)", pt, err)
+	}
+	if _, err := v1.SealWithRand([]byte("hello"), v1Pub, bytes.NewReader([]byte{1, 2})); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("v1 SealWithRand(short) = %v, want %v", err, io.ErrUnexpectedEOF)
+	}
+	if _, err := v1.Seal([]byte("hello"), "bad-recipient"); !errors.Is(err, ErrInvalidRecipient) {
+		t.Fatalf("v1 Seal(bad) = %v, want %v", err, ErrInvalidRecipient)
+	}
+	if _, err := v1.Open([]byte("xk"), v1Pub); !errors.Is(err, ErrInvalidEncrypted) {
+		t.Fatalf("v1 Open(short<4) = %v, want %v", err, ErrInvalidEncrypted)
+	}
+	if _, err := v1.Open([]byte("xkv1short"), v1Pub); !errors.Is(err, ErrInvalidEncrypted) {
+		t.Fatalf("v1 Open(short<min) = %v, want %v", err, ErrInvalidEncrypted)
+	}
+	if _, err := v1.Open(ct1, "bad-sender"); !errors.Is(err, ErrInvalidSender) {
+		t.Fatalf("v1 Open(bad sender) = %v, want %v", err, ErrInvalidSender)
+	}
+	tampered1 := append([]byte(nil), ct1...)
+	tampered1[len(tampered1)-1] ^= 0xFF
+	if _, err := v1.Open(tampered1, v1Pub); !errors.Is(err, ErrCouldNotDecrypt) {
+		t.Fatalf("v1 Open(tampered) = %v, want %v", err, ErrCouldNotDecrypt)
+	}
+
+	// xkv2 openV2 short-input and bad-sender error paths.
+	v2, err := CreateCurveKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2Pub, _ := v2.PublicKey()
+	ct2, err := v2.Seal([]byte("hello"), v2Pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v2.Open([]byte("xk"), v2Pub); !errors.Is(err, ErrInvalidEncrypted) {
+		t.Fatalf("v2 Open(short<4) = %v, want %v", err, ErrInvalidEncrypted)
+	}
+	if _, err := v2.Open([]byte("xkv2short"), v2Pub); !errors.Is(err, ErrInvalidEncrypted) {
+		t.Fatalf("v2 Open(short<min) = %v, want %v", err, ErrInvalidEncrypted)
+	}
+	if _, err := v2.Open(ct2, "bad-sender"); !errors.Is(err, ErrInvalidSender) {
+		t.Fatalf("v2 Open(bad sender) = %v, want %v", err, ErrInvalidSender)
+	}
+}

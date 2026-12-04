@@ -2,6 +2,7 @@ package nkeys
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 )
 
@@ -77,5 +78,44 @@ func Test_ParseDecoratedSeedAndJWT(t *testing.T) {
 		if !bytes.Equal([]byte(jwt), []byte(credsJwt)) {
 			t.Fatal("jwt don't match")
 		}
+	}
+}
+
+func Test_ParseDecoratedUserNKeyEdgeCases(t *testing.T) {
+	// Bare PQ user seed with trailing newline/spaces.
+	user, err := CreateUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	userSeed, _ := user.Seed()
+	parsed, err := ParseDecoratedUserNKey(append(append([]byte("  "), userSeed...), '\r', '\n'))
+	if err != nil {
+		t.Fatalf("ParseDecoratedUserNKey(bare PQ user): %v", err)
+	}
+	gotSeed, _ := parsed.Seed()
+	if !bytes.Equal(gotSeed, userSeed) {
+		t.Fatal("parsed PQ user seed mismatch")
+	}
+
+	// Non-user (account) seed must be rejected by ParseDecoratedUserNKey.
+	acc, err := CreateAccount()
+	if err != nil {
+		t.Fatal(err)
+	}
+	accSeed, _ := acc.Seed()
+	if _, err := ParseDecoratedUserNKey(accSeed); !errors.Is(err, ErrInvalidUserSeed) {
+		t.Fatalf("ParseDecoratedUserNKey(account) = %v, want %v", err, ErrInvalidUserSeed)
+	}
+
+	// Missing seed and decorated non-NKey seed must fail cleanly.
+	if _, err := ParseDecoratedUserNKey([]byte("no seed here")); !errors.Is(err, ErrNoSeedFound) {
+		t.Fatalf("ParseDecoratedUserNKey(none) = %v, want %v", err, ErrNoSeedFound)
+	}
+	badDecorated := []byte("-----BEGIN NATS USER JWT-----\nfoo\n------END NATS USER JWT------\n-----BEGIN USER NKEY SEED-----\nSXINVALID\n------END USER NKEY SEED------\n")
+	if _, err := ParseDecoratedNKey(badDecorated); !errors.Is(err, ErrInvalidNkeySeed) {
+		t.Fatalf("ParseDecoratedNKey(SX in decorated) = %v, want %v", err, ErrInvalidNkeySeed)
+	}
+	if _, err := ParseDecoratedNKey([]byte("SUBADSEED")); err == nil {
+		t.Fatal("expected error for malformed SU seed")
 	}
 }

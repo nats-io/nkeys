@@ -168,34 +168,9 @@ func (pair *kp) rawSeed() (PrefixByte, Alg, []byte, error) {
 }
 
 func (pair *kp) ensureLoaded() error {
-	if len(pair.seed) == 0 {
+	if len(pair.seed) == 0 || (pair.edSK == nil && pair.mldsaSK == nil) {
 		return ErrInvalidSeed
 	}
-	if pair.edSK != nil || pair.mldsaSK != nil {
-		return nil
-	}
-	pre, alg, raw, err := pair.rawSeed()
-	if err != nil {
-		return err
-	}
-	defer clear(raw)
-	if alg == AlgEd25519 {
-		pair.prefix = pre
-		pair.alg = alg
-		pair.edSK = ed25519.NewKeyFromSeed(raw)
-		return nil
-	}
-	params, err := alg.mldsaParams()
-	if err != nil {
-		return err
-	}
-	sk, err := mldsa.NewPrivateKey(params, raw)
-	if err != nil {
-		return err
-	}
-	pair.prefix = pre
-	pair.alg = alg
-	pair.mldsaSK = sk
 	return nil
 }
 

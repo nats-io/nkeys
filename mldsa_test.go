@@ -648,6 +648,259 @@ func TestMLDSASeedOwnershipWipeAndDeterministicRand(t *testing.T) {
 	}
 }
 
+func TestStrkeyAndPublicEdgeCases(t *testing.T) {
+	// Exercise IsValidEncoding on valid and invalid inputs.
+	kp, err := CreateUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed, _ := kp.Seed()
+	pubStr, _ := kp.PublicKey()
+	idStr, _ := kp.ID()
+	if !IsValidEncoding(seed) || !IsValidEncoding([]byte(pubStr)) || !IsValidEncoding([]byte(idStr)) {
+		t.Fatal("expected valid encodings to pass IsValidEncoding")
+	}
+	if IsValidEncoding(nil) || IsValidEncoding([]byte("!!!")) || IsValidEncoding([]byte("AAAA")) {
+		t.Fatal("expected invalid encodings to fail IsValidEncoding")
+	}
+
+	// Exercise PrefixByte.String() and Alg.String() for all values including unknown.
+	for _, tc := range []struct {
+		p    PrefixByte
+		want string
+	}{
+		{PrefixByteOperator, "operator"},
+		{PrefixByteServer, "server"},
+		{PrefixByteCluster, "cluster"},
+		{PrefixByteAccount, "account"},
+		{PrefixByteUser, "user"},
+		{PrefixByteSeed, "seed"},
+		{PrefixBytePrivate, "private"},
+		{PrefixByteCurve, "x25519"},
+		{PrefixByteUnknown, "unknown"},
+	} {
+		if got := tc.p.String(); got != tc.want {
+			t.Fatalf("PrefixByte(%d).String() = %q, want %q", tc.p, got, tc.want)
+		}
+	}
+	if got := AlgUnknown.String(); got != "unknown" {
+		t.Fatalf("AlgUnknown.String() = %q, want unknown", got)
+	}
+
+	// Exercise internal Alg helpers on all variants including unknown.
+	if AlgEd25519.publicKeySize() != 32 || AlgX25519.publicKeySize() != 32 ||
+		AlgXWingMLDSA44.publicKeySize() != xwingMLDSA44PubKeySize || AlgUnknown.publicKeySize() != 0 {
+		t.Fatal("unexpected publicKeySize")
+	}
+	if AlgEd25519.idDigestSize() != 32 || AlgX25519.idDigestSize() != 32 || AlgUnknown.idDigestSize() != 0 {
+		t.Fatal("unexpected idDigestSize")
+	}
+	if _, err := AlgEd25519.pqParam(); !errors.Is(err, ErrInvalidAlgorithm) {
+		t.Fatalf("AlgEd25519.pqParam() = %v, want %v", err, ErrInvalidAlgorithm)
+	}
+	if _, err := algFromPQParam(0); !errors.Is(err, ErrInvalidAlgorithm) {
+		t.Fatalf("algFromPQParam(0) = %v, want %v", err, ErrInvalidAlgorithm)
+	}
+	if _, err := AlgUnknown.mldsaParams(); !errors.Is(err, ErrInvalidAlgorithm) {
+		t.Fatalf("AlgUnknown.mldsaParams() = %v, want %v", err, ErrInvalidAlgorithm)
+	}
+	if err := checkValidAlgForPrefix(PrefixBytePrivate, AlgUnknown); !errors.Is(err, ErrInvalidAlgorithm) {
+		t.Fatalf("checkValidAlgForPrefix(Private, Unknown) = %v, want %v", err, ErrInvalidAlgorithm)
+	}
+	if err := checkValidAlgForPrefix(PrefixByteSeed, AlgEd25519); !errors.Is(err, ErrInvalidPrefixByte) {
+		t.Fatalf("checkValidAlgForPrefix(Seed, Ed25519) = %v, want %v", err, ErrInvalidPrefixByte)
+	}
+
+	// Exercise Decode / Prefix / Algorithm / decodeHeader / decodeSeedRaw error paths.
+	if _, _, err := Decode(PrefixByteUnknown, seed); !errors.Is(err, ErrInvalidPrefixByte) {
+		t.Fatalf("Decode(Unknown) = %v, want %v", err, ErrInvalidPrefixByte)
+	}
+	if _, _, err := Decode(PrefixByteSeed, []byte(pubStr)); err == nil {
+		t.Fatal("expected Decode(Seed, pub) to fail")
+	}
+	if _, _, err := Decode(PrefixByteAccount, []byte(pubStr)); !errors.Is(err, ErrInvalidPrefixByte) {
+		t.Fatalf("Decode(Account, userPub) = %v, want %v", err, ErrInvalidPrefixByte)
+	}
+	if _, _, err := Decode(PrefixByteUser, seed); err == nil {
+		t.Fatal("expected Decode(User, seed) to fail")
+	}
+	if Prefix("not-valid") != PrefixByteUnknown || Prefix("") != PrefixByteUnknown {
+		t.Fatal("expected PrefixByteUnknown for invalid inputs")
+	}
+	if Algorithm("not-valid") != AlgUnknown || Algorithm("") != AlgUnknown {
+		t.Fatal("expected AlgUnknown for invalid inputs")
+	}
+	if _, _, _, _, err := decodeHeader(nil); !errors.Is(err, ErrInvalidEncoding) {
+		t.Fatalf("decodeHeader(nil) = %v, want %v", err, ErrInvalidEncoding)
+	}
+	if _, _, _, _, err := decodeHeader([]byte{byte(PrefixByteUser) | pqLeadLow3}); !errors.Is(err, ErrInvalidEncoding) {
+		t.Fatalf("decodeHeader(short PQ) = %v, want %v", err, ErrInvalidEncoding)
+	}
+	if _, _, _, _, err := decodeHeader([]byte{byte(PrefixByteUser) | pqLeadLow3, 0x00, 0x00}); !errors.Is(err, ErrInvalidAlgorithm) {
+		t.Fatalf("decodeHeader(bad b1) = %v, want %v", err, ErrInvalidAlgorithm)
+	}
+	// PQ private key with isID=1 must be rejected.
+	pqPrivWithID := encodeRaw([]byte{
+		byte(PrefixBytePrivate) | pqLeadLow3,
+		pqByte1Val | ((pqParamMLDSA44 >> 4) & 1),
+		((pqParamMLDSA44 & 0x0F) << 4) | pqIDBit,
+	}, make([]byte, 32))
+	if _, _, err := Decode(PrefixBytePrivate, pqPrivWithID); !errors.Is(err, ErrInvalidPrivateKey) {
+		t.Fatalf("Decode(PQ private with isID) = %v, want %v", err, ErrInvalidPrivateKey)
+	}
+	if _, _, _, err := decodeSeedRaw([]byte{0}); !errors.Is(err, ErrInvalidSeed) {
+		t.Fatalf("decodeSeedRaw(short) = %v, want %v", err, ErrInvalidSeed)
+	}
+	// Short classical seed (wrong payload length) and short 4-byte PQ seed.
+	shortSeed := encodeRaw([]byte{byte(PrefixByteSeed) | (byte(PrefixByteUser) >> 5), (byte(PrefixByteUser) & 0x18) << 3}, make([]byte, 16))
+	if _, _, _, err := DecodeSeed(shortSeed); !errors.Is(err, ErrInvalidSeed) {
+		t.Fatalf("DecodeSeed(short classical) = %v, want %v", err, ErrInvalidSeed)
+	}
+	shortPQSeed := encodeRaw([]byte{byte(PrefixByteSeed) | (byte(PrefixByteUser) >> 5), ((byte(PrefixByteUser) & 0x18) << 3) | pqSeedB1Low}, make([]byte, 1))
+	if _, _, _, err := DecodeSeed(shortPQSeed); !errors.Is(err, ErrInvalidSeed) {
+		t.Fatalf("DecodeSeed(short PQ) = %v, want %v", err, ErrInvalidSeed)
+	}
+
+	// Non-curve public-only KeyPair operations (Seal/SealWithRand/Open/Verify after Wipe).
+	pubOnly, err := FromPublicKey(pubStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pubOnly.Seal([]byte("x"), pubStr); !errors.Is(err, ErrInvalidNKeyOperation) {
+		t.Fatalf("pubOnly.Seal = %v, want %v", err, ErrInvalidNKeyOperation)
+	}
+	if _, err := pubOnly.SealWithRand([]byte("x"), pubStr, nil); !errors.Is(err, ErrInvalidNKeyOperation) {
+		t.Fatalf("pubOnly.SealWithRand = %v, want %v", err, ErrInvalidNKeyOperation)
+	}
+	if _, err := pubOnly.Open([]byte("x"), pubStr); !errors.Is(err, ErrInvalidNKeyOperation) {
+		t.Fatalf("pubOnly.Open = %v, want %v", err, ErrInvalidNKeyOperation)
+	}
+	pubOnly.Wipe()
+	if _, err := pubOnly.PublicKey(); err == nil {
+		t.Fatal("expected pubOnly.PublicKey() after Wipe to fail")
+	}
+	if err := pubOnly.Verify([]byte("x"), []byte("y")); !errors.Is(err, ErrInvalidAlgorithm) {
+		t.Fatalf("pubOnly.Verify after Wipe = %v, want %v", err, ErrInvalidAlgorithm)
+	}
+	if err := CompatibleKeyPair(pubOnly, PrefixByteUser); err == nil {
+		t.Fatal("expected CompatibleKeyPair(wiped) to fail")
+	}
+	if err := kp.Verify([]byte("x"), []byte("bad")); !errors.Is(err, ErrInvalidSignature) {
+		t.Fatalf("kp.Verify(bad sig) = %v, want %v", err, ErrInvalidSignature)
+	}
+	edKP, _ := CreatePairWithAlg(PrefixByteUser, AlgEd25519)
+	if err := edKP.Verify([]byte("x"), []byte("bad")); !errors.Is(err, ErrInvalidSignature) {
+		t.Fatalf("edKP.Verify(bad sig) = %v, want %v", err, ErrInvalidSignature)
+	}
+
+	// Direct pub.Verify edge cases (curve public key, short Ed25519 key, nil ML-DSA pub).
+	ckp, _ := CreateCurveKeys()
+	cpubStr, _ := ckp.PublicKey()
+	cpubOnly, _ := FromPublicKey(cpubStr)
+	if err := cpubOnly.Verify([]byte("x"), []byte("y")); !errors.Is(err, ErrInvalidCurveKeyOperation) {
+		t.Fatalf("cpubOnly.Verify = %v, want %v", err, ErrInvalidCurveKeyOperation)
+	}
+	if err := (&pub{pre: PrefixByteUser, alg: AlgEd25519, pub: []byte{1, 2, 3}}).Verify([]byte("x"), []byte("y")); !errors.Is(err, ErrInvalidPublicKey) {
+		t.Fatalf("short ed25519 pub.Verify = %v, want %v", err, ErrInvalidPublicKey)
+	}
+	if err := (&pub{pre: PrefixByteUser, alg: AlgMLDSA44}).Verify([]byte("x"), []byte("y")); !errors.Is(err, ErrInvalidPublicKey) {
+		t.Fatalf("nil mldsa pub.Verify = %v, want %v", err, ErrInvalidPublicKey)
+	}
+
+	// newKP error paths (bad alg and bad raw seed length).
+	if _, err := newKP(PrefixByteUser, AlgUnknown, make([]byte, 32), nil); !errors.Is(err, ErrInvalidAlgorithm) {
+		t.Fatalf("newKP(AlgUnknown) = %v, want %v", err, ErrInvalidAlgorithm)
+	}
+	if _, err := newKP(PrefixByteUser, AlgMLDSA44, []byte{1, 2, 3}, nil); err == nil {
+		t.Fatal("expected newKP(MLDSA44, short) to fail")
+	}
+
+	// Additional strkey decodeHeader / decodeSeedRaw / decodePublicKey / decodeID / Prefix / Algorithm edge cases.
+	badPrefixRaw := encodeRaw([]byte{byte(PrefixByteUnknown)}, make([]byte, 32))
+	if Prefix(string(badPrefixRaw)) != PrefixByteUnknown {
+		t.Fatal("expected PrefixByteUnknown for bad prefix")
+	}
+	if Algorithm(string(badPrefixRaw)) != AlgUnknown {
+		t.Fatal("expected AlgUnknown for bad prefix")
+	}
+	unknownPQParam := encodeRaw([]byte{byte(PrefixByteUser) | pqLeadLow3, pqByte1Val, 0x00}, make([]byte, 32))
+	if _, _, err := Decode(PrefixByteUser, unknownPQParam); !errors.Is(err, ErrInvalidAlgorithm) {
+		t.Fatalf("Decode(unknown PQ param) = %v, want %v", err, ErrInvalidAlgorithm)
+	}
+	privEncoded, _ := kp.PrivateKey()
+	if IsValidPublicKey(string(privEncoded)) {
+		t.Fatal("expected private key to fail IsValidPublicKey")
+	}
+	if IsValidID(string(privEncoded)) {
+		t.Fatal("expected private key to fail IsValidID")
+	}
+	shortClassicalPub := encodeRaw([]byte{byte(PrefixByteUser)}, make([]byte, 16))
+	if IsValidID(string(shortClassicalPub)) {
+		t.Fatal("expected short classical key to fail IsValidID")
+	}
+	shortMLDSAPub := encodeRaw([]byte{
+		byte(PrefixByteUser) | pqLeadLow3,
+		pqByte1Val | ((pqParamMLDSA44 >> 4) & 1),
+		(pqParamMLDSA44 & 0x0F) << 4,
+	}, make([]byte, 32))
+	if IsValidPublicKey(string(shortMLDSAPub)) {
+		t.Fatal("expected short ML-DSA public key to fail IsValidPublicKey")
+	}
+	// Seed error paths: invalid pub role, unknown PQ param, curve+MLDSA mismatch, short PQ payload, unassigned b1 band.
+	badRoleSeed := encodeRaw([]byte{byte(PrefixByteSeed) | (byte(PrefixByteUnknown) >> 5), (byte(PrefixByteUnknown) & 0x18) << 3}, make([]byte, 32))
+	if _, _, _, err := DecodeSeed(badRoleSeed); !errors.Is(err, ErrInvalidSeed) {
+		t.Fatalf("DecodeSeed(bad role) = %v, want %v", err, ErrInvalidSeed)
+	}
+	unknownPQParamSeed := encodeRaw([]byte{
+		byte(PrefixByteSeed) | (byte(PrefixByteUser) >> 5),
+		((byte(PrefixByteUser) & 0x18) << 3) | pqSeedB1Low,
+		0x00, 0x00,
+	}, make([]byte, 32))
+	if _, _, _, err := DecodeSeed(unknownPQParamSeed); !errors.Is(err, ErrInvalidSeed) {
+		t.Fatalf("DecodeSeed(unknown PQ param) = %v, want %v", err, ErrInvalidSeed)
+	}
+	badB2PQSeed := encodeRaw([]byte{
+		byte(PrefixByteSeed) | (byte(PrefixByteUser) >> 5),
+		((byte(PrefixByteUser) & 0x18) << 3) | pqSeedB1Low,
+		0x10, 0x00,
+	}, make([]byte, 32))
+	if _, _, _, err := DecodeSeed(badB2PQSeed); !errors.Is(err, ErrInvalidSeed) {
+		t.Fatalf("DecodeSeed(bad b2) = %v, want %v", err, ErrInvalidSeed)
+	}
+	curveMLDSASeed := encodeRaw([]byte{
+		byte(PrefixByteSeed) | (byte(PrefixByteCurve) >> 5),
+		((byte(PrefixByteCurve) & 0x18) << 3) | pqSeedB1Low,
+		(pqParamMLDSA44 >> 1) & 0x0F,
+		(pqParamMLDSA44 & 0x01) << 7,
+	}, make([]byte, 32))
+	if _, _, _, err := DecodeSeed(curveMLDSASeed); !errors.Is(err, ErrInvalidSeed) {
+		t.Fatalf("DecodeSeed(curve+MLDSA) = %v, want %v", err, ErrInvalidSeed)
+	}
+	shortPQSeedPayload := encodeRaw([]byte{
+		byte(PrefixByteSeed) | (byte(PrefixByteUser) >> 5),
+		((byte(PrefixByteUser) & 0x18) << 3) | pqSeedB1Low,
+		(pqParamMLDSA44 >> 1) & 0x0F,
+		(pqParamMLDSA44 & 0x01) << 7,
+	}, make([]byte, 16))
+	if _, _, _, err := DecodeSeed(shortPQSeedPayload); !errors.Is(err, ErrInvalidSeed) {
+		t.Fatalf("DecodeSeed(short PQ payload) = %v, want %v", err, ErrInvalidSeed)
+	}
+	unassignedSeedBand := encodeRaw([]byte{
+		byte(PrefixByteSeed) | (byte(PrefixByteUser) >> 5),
+		((byte(PrefixByteUser) & 0x18) << 3) | 0x05,
+	}, make([]byte, 32))
+	if _, _, _, err := DecodeSeed(unassignedSeedBand); !errors.Is(err, ErrInvalidSeed) {
+		t.Fatalf("DecodeSeed(unassigned band) = %v, want %v", err, ErrInvalidSeed)
+	}
+
+	// Short reader on CreatePairWithAlgAndRand for ML-DSA and Ed25519.
+	for _, alg := range []Alg{AlgEd25519, AlgMLDSA44} {
+		if got, err := CreatePairWithAlgAndRand(PrefixByteUser, alg, bytes.NewReader([]byte{1, 2, 3})); err == nil || got != nil {
+			t.Fatalf("CreatePairWithAlgAndRand(%v, short) = (%v, %v), want (nil, err)", alg, got, err)
+		}
+	}
+}
+
 func BenchmarkSignAlgorithms(b *testing.B) {
 	msg := []byte("benchmark-nonce-payload")
 	for _, alg := range []Alg{AlgEd25519, AlgMLDSA44, AlgMLDSA65, AlgMLDSA87} {

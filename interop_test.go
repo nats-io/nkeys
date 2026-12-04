@@ -319,4 +319,54 @@ func TestInteropErrors(t *testing.T) {
 	if _, err := FromPrivateKeyPEM(PrefixByteUser, ecPrivPEM); !errors.Is(err, ErrInvalidAlgorithm) {
 		t.Fatalf("FromPrivateKeyPEM(ecdsa) = %v, want %v", err, ErrInvalidAlgorithm)
 	}
+
+	// Corrupted DER inside valid PEM headers.
+	badPubPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: []byte{1, 2, 3}})
+	badPrivPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte{1, 2, 3}})
+	if _, err := FromPublicKeyPEM(PrefixByteUser, badPubPEM); !errors.Is(err, ErrInvalidPublicKey) {
+		t.Fatalf("FromPublicKeyPEM(bad DER) = %v, want %v", err, ErrInvalidPublicKey)
+	}
+	if _, err := FromPrivateKeyPEM(PrefixByteUser, badPrivPEM); !errors.Is(err, ErrInvalidPrivateKey) {
+		t.Fatalf("FromPrivateKeyPEM(bad DER) = %v, want %v", err, ErrInvalidPrivateKey)
+	}
+
+	// Ed25519 signing key rejected for PrefixByteCurve.
+	edKP, _ := CreatePairWithAlg(PrefixByteUser, AlgEd25519)
+	edPubPEM, _ := PublicKeyPEM(edKP)
+	edPrivPEM, _ := PrivateKeyPEM(edKP)
+	if _, err := FromPublicKeyPEM(PrefixByteCurve, edPubPEM); !errors.Is(err, ErrIncompatibleKey) {
+		t.Fatalf("FromPublicKeyPEM(Curve, ed25519) = %v, want %v", err, ErrIncompatibleKey)
+	}
+	if _, err := FromPrivateKeyPEM(PrefixByteCurve, edPrivPEM); !errors.Is(err, ErrIncompatibleKey) {
+		t.Fatalf("FromPrivateKeyPEM(Curve, ed25519) = %v, want %v", err, ErrIncompatibleKey)
+	}
+
+	// Wiped KeyPair fails CryptoPublicKey, CryptoSigner, PublicKeyPEM, PrivateKeyPEM.
+	wiped, _ := CreateUser()
+	wiped.Wipe()
+	if _, err := CryptoPublicKey(wiped); err == nil {
+		t.Fatal("expected CryptoPublicKey(wiped) to fail")
+	}
+	if _, err := CryptoSigner(wiped); err == nil {
+		t.Fatal("expected CryptoSigner(wiped) to fail")
+	}
+	if _, err := PublicKeyPEM(wiped); err == nil {
+		t.Fatal("expected PublicKeyPEM(wiped) to fail")
+	}
+	if _, err := PrivateKeyPEM(wiped); err == nil {
+		t.Fatal("expected PrivateKeyPEM(wiped) to fail")
+	}
+	if _, err := algFromMLDSAParams(mldsa.Parameters{}); !errors.Is(err, ErrInvalidAlgorithm) {
+		t.Fatalf("algFromMLDSAParams(zero) = %v, want %v", err, ErrInvalidAlgorithm)
+	}
+
+	// Small-order Ed25519 public key inside a valid PKIX PEM must be rejected.
+	smallOrderDER, err := x509.MarshalPKIXPublicKey(ed25519.PublicKey(make([]byte, ed25519.PublicKeySize)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	smallOrderPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: smallOrderDER})
+	if _, err := FromPublicKeyPEM(PrefixByteUser, smallOrderPEM); !errors.Is(err, ErrInvalidPublicKey) {
+		t.Fatalf("FromPublicKeyPEM(small-order Ed25519) = %v, want %v", err, ErrInvalidPublicKey)
+	}
 }

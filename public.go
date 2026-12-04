@@ -79,18 +79,10 @@ func (p *pub) Verify(input []byte, sig []byte) error {
 		return nil
 	}
 	if p.alg.isMLDSA() {
-		pk := p.mldsaPub
-		if pk == nil {
-			params, err := p.alg.mldsaParams()
-			if err != nil {
-				return ErrInvalidPublicKey
-			}
-			pk, err = mldsa.NewPublicKey(params, p.pub)
-			if err != nil {
-				return ErrInvalidPublicKey
-			}
+		if p.mldsaPub == nil {
+			return ErrInvalidPublicKey
 		}
-		if err := mldsa.Verify(pk, input, sig, nil); err != nil {
+		if err := mldsa.Verify(p.mldsaPub, input, sig, nil); err != nil {
 			return ErrInvalidSignature
 		}
 		return nil
