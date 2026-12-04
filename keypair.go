@@ -62,13 +62,13 @@ func newKP(prefix PrefixByte, alg Alg, rawSeed, encodedSeed []byte) (*kp, error)
 }
 
 // CreatePair will create a KeyPair based on crypto/rand entropy and a role prefix.
-// Signing prefixes default to ML-DSA-44; PrefixByteCurve creates an X25519 key pair.
+// Signing prefixes default to ML-DSA-44; PrefixByteCurve defaults to AlgXWingMLDSA44.
 func CreatePair(prefix PrefixByte) (KeyPair, error) {
 	return CreatePairWithRand(prefix, nil)
 }
 
 // CreatePairWithRand will create a KeyPair based on the rand reader and a role prefix. rr can be nil.
-// Signing prefixes default to ML-DSA-44; PrefixByteCurve creates an X25519 key pair.
+// Signing prefixes default to ML-DSA-44; PrefixByteCurve defaults to AlgXWingMLDSA44.
 func CreatePairWithRand(prefix PrefixByte, rr io.Reader) (KeyPair, error) {
 	if prefix == PrefixByteCurve {
 		return CreateCurveKeysWithRand(rr)
@@ -93,7 +93,7 @@ func CreatePairWithAlgAndRand(prefix PrefixByte, alg Alg, rr io.Reader) (KeyPair
 		return nil, err
 	}
 	if prefix == PrefixByteCurve {
-		return CreateCurveKeysWithRand(rr)
+		return createCurvePairWithAlgAndRand(alg, rr)
 	}
 
 	if alg == AlgEd25519 {

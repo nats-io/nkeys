@@ -174,3 +174,42 @@ func TestNKVanitySingleCPU(t *testing.T) {
 		t.Fatalf("unexpected vanity PQ ID: %q", lines[1])
 	}
 }
+
+func TestNKGenCurveAlgorithms(t *testing.T) {
+	bin := buildNK(t)
+	cases := []struct {
+		name       string
+		args       []string
+		wantAlg    nkeys.Alg
+		wantPrefix string
+	}{
+		{"curve-default", []string{"-gen", "curve", "-idout", "-pubout"}, nkeys.AlgXWingMLDSA44, "XPQW"},
+		{"curve-x25519-flag", []string{"-gen", "curve", "-alg", "x25519", "-idout", "-pubout"}, nkeys.AlgX25519, "X"},
+		{"x25519-shorthand", []string{"-gen", "x25519", "-idout", "-pubout"}, nkeys.AlgX25519, "X"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := exec.Command(bin, tc.args...).CombinedOutput()
+			if err != nil {
+				t.Fatalf("nk %v failed: %v\n%s", tc.args, err, out)
+			}
+			lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+			if len(lines) != 3 {
+				t.Fatalf("expected 3 lines, got %d:\n%s", len(lines), out)
+			}
+			seed, id, pub := lines[0], lines[1], lines[2]
+			if got := nkeys.Algorithm(seed); got != tc.wantAlg {
+				t.Fatalf("Algorithm(seed) = %v, want %v", got, tc.wantAlg)
+			}
+			if !strings.HasPrefix(id, tc.wantPrefix) || !nkeys.IsValidCurveID(id) {
+				t.Fatalf("unexpected curve ID: %q", id)
+			}
+			if !strings.HasPrefix(pub, tc.wantPrefix) || !nkeys.IsValidPublicCurveKey(pub) {
+				t.Fatalf("unexpected curve pub: %q", pub)
+			}
+			if err := nkeys.MatchPublicKeyToID(pub, id); err != nil {
+				t.Fatalf("MatchPublicKeyToID: %v", err)
+			}
+		})
+	}
+}

@@ -13,7 +13,8 @@
 
 // Package nkeys is a public-key signature system supporting post-quantum ML-DSA (FIPS 204)
 // and Ed25519 keys, simplifying keys and seeds and performing signing and verification.
-// It also supports encryption via X25519 keys compatible with https://pkg.go.dev/golang.org/x/crypto/nacl/box.
+// It also supports authenticated encryption via post-quantum X-Wing + ML-DSA-44 (xkv2)
+// and classical X25519 (xkv1) curve keys.
 package nkeys
 
 import "io"

@@ -15,61 +15,197 @@ package nkeys
 
 import (
 	"bytes"
-	"crypto/ed25519"
+	"crypto/ecdh"
+	"crypto/fips140"
+	"crypto/hkdf"
+	"crypto/hpke"
+	"crypto/mldsa"
 	"crypto/rand"
-	"encoding/binary"
+	"crypto/sha256"
 	"io"
+	"strings"
 
-	"golang.org/x/crypto/curve25519"
 	"golang.org/x/crypto/nacl/box"
+	"golang.org/x/crypto/salsa20/salsa"
 )
 
-// This package will support safe use of X25519 keys for asymmetric encryption.
-// We will be compatible with nacl.Box, but generate random nonces automatically.
-// We may add more advanced options in the future for group recipients and better
-// end to end algorithms.
+// Asymmetric authenticated encryption for NATS XKeys:
+//   - xkv2 (default, AlgXWingMLDSA44): Sign-in-HPKE using MLKEM768-X25519 (X-Wing),
+//     HKDF-SHA256, AES-256-GCM, and an encrypted ML-DSA-44 sender signature.
+//   - xkv1 (legacy, AlgX25519): NaCl box (X25519 + HSalsa20 + XSalsa20-Poly1305)
+//     using error-returning crypto/ecdh X25519 agreement.
 
 const (
-	curveKeyLen    = 32
-	curveDecodeLen = 35
-	curveNonceLen  = 24
+	curveKeyLen   = 32
+	curveNonceLen = 24
+
+	xwingPubKeySize        = 1216 // ML-KEM-768 (1184) + X25519 (32)
+	xwingEncSize           = 1120 // ML-KEM-768 (1088) + X25519 (32)
+	xwingMLDSA44PubKeySize = xwingPubKeySize + mldsa.MLDSA44PublicKeySize
+	xkv2GCMTagSize         = 16
+
+	// XKeyVersionV1 is the wire prefix for classical X25519 NaCl box ciphertexts.
+	XKeyVersionV1 = "xkv1"
+	// XKeyVersionV2 is the wire prefix for post-quantum X-Wing + ML-DSA-44 Sign-in-HPKE ciphertexts.
+	XKeyVersionV2 = "xkv2"
+
+	vlen       = len(XKeyVersionV1)
+	v2len      = len(XKeyVersionV2)
+	xkv2MinLen = v2len + xwingEncSize + mldsa.MLDSA44SignatureSize + xkv2GCMTagSize
+
+	xwingSeedSalt     = "NATS nkeys XPQW seed v1"
+	xwingSeedInfoKEM  = "X-Wing"
+	xwingSeedInfoSig  = "ML-DSA-44"
+	xkv2HPKEInfoLabel = "NATS nkeys xkv2 hpke v1"
+	xkv2AuthExpLabel  = "NATS nkeys xkv2 auth v1"
+	xkv2MLDSAContext  = "NATS nkeys xkv2 sender"
 )
 
 type ckp struct {
-	seed  [curveKeyLen]byte // Private raw key.
-	wiped bool
+	seed       [curveKeyLen]byte
+	alg        Alg
+	wiped      bool
+	ecdhSK     *ecdh.PrivateKey
+	xwingSK    hpke.PrivateKey
+	mldsaSK    *mldsa.PrivateKey
+	selfDigest [sha256.Size]byte
 }
 
-// CreateCurveKeys will create a Curve typed KeyPair.
+func expandXWingMLDSA44Seed(master []byte) (kemSeed, sigSeed []byte, err error) {
+	prk, err := hkdf.Extract(sha256.New, master, []byte(xwingSeedSalt))
+	if err != nil {
+		return nil, nil, err
+	}
+	defer clear(prk)
+
+	kemSeed, err = hkdf.Expand(sha256.New, prk, xwingSeedInfoKEM, curveKeyLen)
+	if err != nil {
+		return nil, nil, err
+	}
+	sigSeed, err = hkdf.Expand(sha256.New, prk, xwingSeedInfoSig, curveKeyLen)
+	if err != nil {
+		clear(kemSeed)
+		return nil, nil, err
+	}
+	return kemSeed, sigSeed, nil
+}
+
+func newX25519CurveKP(raw []byte) (*ckp, error) {
+	sk, err := ecdh.X25519().NewPrivateKey(raw)
+	if err != nil {
+		return nil, err
+	}
+	pair := &ckp{
+		alg:    AlgX25519,
+		ecdhSK: sk,
+	}
+	copy(pair.seed[:], raw)
+	return pair, nil
+}
+
+func newXWingCurveKP(master []byte) (*ckp, error) {
+	kemSeed, sigSeed, err := expandXWingMLDSA44Seed(master)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(kemSeed)
+	defer clear(sigSeed)
+
+	xwingSK, err := hpke.MLKEM768X25519().NewPrivateKey(kemSeed)
+	if err != nil {
+		return nil, err
+	}
+	mldsaSK, err := mldsa.NewPrivateKey(mldsa.MLDSA44(), sigSeed)
+	if err != nil {
+		return nil, err
+	}
+
+	rawPub := make([]byte, xwingMLDSA44PubKeySize)
+	copy(rawPub[:xwingPubKeySize], xwingSK.PublicKey().Bytes())
+	copy(rawPub[xwingPubKeySize:], mldsaSK.PublicKey().Bytes())
+	digest, err := hashPublicKeyID(PrefixByteCurve, AlgXWingMLDSA44, rawPub)
+	if err != nil {
+		return nil, err
+	}
+
+	pair := &ckp{
+		alg:     AlgXWingMLDSA44,
+		xwingSK: xwingSK,
+		mldsaSK: mldsaSK,
+	}
+	copy(pair.seed[:], master)
+	copy(pair.selfDigest[:], digest)
+	return pair, nil
+}
+
+// CreateCurveKeys will create a Curve typed KeyPair (defaults to AlgXWingMLDSA44).
 func CreateCurveKeys() (KeyPair, error) {
 	return CreateCurveKeysWithRand(nil)
 }
 
-// CreateCurveKeysWithRand will create a Curve typed KeyPair
-// with specified rand source.
+// CreateCurveKeysWithRand will create a Curve typed KeyPair with specified rand source
+// (defaults to AlgXWingMLDSA44).
 func CreateCurveKeysWithRand(rr io.Reader) (KeyPair, error) {
-	var kp ckp
-	_, priv, err := ed25519.GenerateKey(rr)
-	if err != nil {
-		return nil, err
-	}
-	kp.seed = [curveKeyLen]byte(priv.Seed())
-	return &kp, nil
+	return createCurvePairWithAlgAndRand(AlgXWingMLDSA44, rr)
 }
 
-// Will create a curve key pair from seed.
+func createCurvePairWithAlgAndRand(alg Alg, rr io.Reader) (KeyPair, error) {
+	switch alg {
+	case AlgX25519:
+		if rr != nil && rr != rand.Reader && fips140.Enforced() {
+			return nil, ErrCustomEntropyFIPS
+		}
+		if rr == nil {
+			rr = rand.Reader
+		}
+		sk, err := ecdh.X25519().GenerateKey(rr)
+		if err != nil {
+			return nil, err
+		}
+		raw := sk.Bytes()
+		defer clear(raw)
+		return newX25519CurveKP(raw)
+
+	case AlgXWingMLDSA44:
+		var master [curveKeyLen]byte
+		defer clear(master[:])
+		if rr == nil || rr == rand.Reader {
+			if _, err := io.ReadFull(rand.Reader, master[:]); err != nil {
+				return nil, err
+			}
+		} else {
+			if fips140.Enforced() {
+				return nil, ErrCustomEntropyFIPS
+			}
+			if _, err := io.ReadFull(rr, master[:]); err != nil {
+				return nil, err
+			}
+		}
+		return newXWingCurveKP(master[:])
+
+	default:
+		return nil, ErrInvalidAlgorithm
+	}
+}
+
+// FromCurveSeed creates a curve KeyPair from an encoded curve seed (SX... or SXPQW...).
 func FromCurveSeed(seed []byte) (KeyPair, error) {
 	pb, alg, raw, err := DecodeSeed(seed)
 	if err != nil {
 		return nil, err
 	}
 	defer clear(raw)
-	if pb != PrefixByteCurve || alg != AlgX25519 || len(raw) != curveKeyLen {
+	if pb != PrefixByteCurve || len(raw) != curveKeyLen {
 		return nil, ErrInvalidCurveSeed
 	}
-	var kp ckp
-	copy(kp.seed[:], raw)
-	return &kp, nil
+	switch alg {
+	case AlgX25519:
+		return newX25519CurveKP(raw)
+	case AlgXWingMLDSA44:
+		return newXWingCurveKP(raw)
+	default:
+		return nil, ErrInvalidCurveSeed
+	}
 }
 
 // Algorithm returns the cryptographic algorithm of this curve KeyPair.
@@ -77,7 +213,7 @@ func (pair *ckp) Algorithm() Alg {
 	if pair.wiped {
 		return AlgUnknown
 	}
-	return AlgX25519
+	return pair.alg
 }
 
 // Seed will return the encoded seed.
@@ -85,72 +221,122 @@ func (pair *ckp) Seed() ([]byte, error) {
 	if pair.wiped {
 		return nil, ErrInvalidCurveKey
 	}
-	return EncodeSeed(PrefixByteCurve, AlgX25519, pair.seed[:])
+	return EncodeSeed(PrefixByteCurve, pair.alg, pair.seed[:])
+}
+
+func (pair *ckp) rawPublicKey() ([]byte, error) {
+	if pair.wiped {
+		return nil, ErrInvalidCurveKey
+	}
+	if pair.alg == AlgX25519 {
+		return pair.ecdhSK.PublicKey().Bytes(), nil
+	}
+	rawPub := make([]byte, xwingMLDSA44PubKeySize)
+	copy(rawPub[:xwingPubKeySize], pair.xwingSK.PublicKey().Bytes())
+	copy(rawPub[xwingPubKeySize:], pair.mldsaSK.PublicKey().Bytes())
+	return rawPub, nil
 }
 
 // PublicKey will return the encoded public key.
 func (pair *ckp) PublicKey() (string, error) {
-	if pair.wiped {
-		return "", ErrInvalidCurveKey
+	rawPub, err := pair.rawPublicKey()
+	if err != nil {
+		return "", err
 	}
-	var pub [curveKeyLen]byte
-	curve25519.ScalarBaseMult(&pub, &pair.seed)
-	key, err := Encode(PrefixByteCurve, AlgX25519, pub[:])
+	key, err := Encode(PrefixByteCurve, pair.alg, rawPub)
 	return string(key), err
 }
 
-// ID returns the canonical identifier for this curve KeyPair (same as PublicKey for X25519).
+// ID returns the canonical short identifier for this curve KeyPair.
+// For AlgX25519 this equals PublicKey(); for AlgXWingMLDSA44 it is the 60-char SHA-256 hash ID.
 func (pair *ckp) ID() (string, error) {
-	return pair.PublicKey()
+	if pair.wiped {
+		return "", ErrInvalidCurveKey
+	}
+	if pair.alg == AlgX25519 {
+		return pair.PublicKey()
+	}
+	hdr, err := encodeHeader(PrefixByteCurve, AlgXWingMLDSA44, true)
+	if err != nil {
+		return "", err
+	}
+	return string(encodeRaw(hdr, pair.selfDigest[:])), nil
 }
 
-// PrivateKey will return the encoded private key.
+// PrivateKey will return the encoded private key (P... for X25519, PPQW... for AlgXWingMLDSA44).
 func (pair *ckp) PrivateKey() ([]byte, error) {
 	if pair.wiped {
 		return nil, ErrInvalidCurveKey
 	}
-	return Encode(PrefixBytePrivate, AlgX25519, pair.seed[:])
+	return Encode(PrefixBytePrivate, pair.alg, pair.seed[:])
 }
 
+// decodePubCurveKey decodes a legacy X25519 curve public key, keeping base32 CR/LF leniency
+// while enforcing canonical Base32 trailing bits, CRC16, prefix, and algorithm.
 func decodePubCurveKey(src string, dest []byte) error {
-	// Size the buffer from the input, so a string that decodes to more than
-	// curveDecodeLen bytes is rejected below instead of overrunning it.
-	raw := make([]byte, b32Enc.DecodedLen(len(src)))
-	n, err := b32Enc.Decode(raw, []byte(src))
+	cleaned := strings.NewReplacer("\r", "", "\n", "").Replace(src)
+	pre, alg, key, _, err := decodePublicKey(cleaned)
 	if err != nil {
 		return err
 	}
-	if n != curveDecodeLen {
+	if pre != PrefixByteCurve || alg != AlgX25519 || len(key) != curveKeyLen {
 		return ErrInvalidCurveKey
 	}
-	// Make sure it is what we expected.
-	if prefix := PrefixByte(raw[0]); prefix != PrefixByteCurve {
-		return ErrInvalidPublicKey
-	}
-	var crc uint16
-	end := n - 2
-	sum := raw[end:n]
-	checksum := bytes.NewReader(sum)
-	if err := binary.Read(checksum, binary.LittleEndian, &crc); err != nil {
-		return err
-	}
-
-	// ensure checksum is valid
-	if err := validate(raw[:end], crc); err != nil {
-		return err
-	}
-
-	// Copy over, ignore prefix byte.
-	copy(dest, raw[1:end])
+	copy(dest, key)
 	return nil
 }
 
-// Only version for now, but could add in X3DH in the future, etc.
-const XKeyVersionV1 = "xkv1"
-const vlen = len(XKeyVersionV1)
+func decodeXWingPeerKey(src string) (hpke.PublicKey, *mldsa.PublicKey, []byte, error) {
+	pre, alg, key, mldsaPub, err := decodePublicKey(src)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if pre != PrefixByteCurve || alg != AlgXWingMLDSA44 || len(key) != xwingMLDSA44PubKeySize {
+		return nil, nil, nil, ErrInvalidCurveKey
+	}
+	kemPub, err := hpke.MLKEM768X25519().NewPublicKey(key[:xwingPubKeySize])
+	if err != nil {
+		return nil, nil, nil, ErrInvalidCurveKey
+	}
+	digest, err := hashPublicKeyID(PrefixByteCurve, AlgXWingMLDSA44, key)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return kemPub, mldsaPub, digest, nil
+}
 
-// Seal is compatible with nacl.Box.Seal() and can be used in similar situations for small messages.
-// We generate the nonce from crypto rand by default.
+func buildXKV2Info(senderDigest, recipientDigest []byte) []byte {
+	info := make([]byte, len(xkv2HPKEInfoLabel)+sha256.Size*2)
+	n := copy(info, xkv2HPKEInfoLabel)
+	n += copy(info[n:], senderDigest)
+	copy(info[n:], recipientDigest)
+	return info
+}
+
+func (pair *ckp) x25519SharedBoxKey(peerRaw []byte) ([32]byte, error) {
+	var boxKey [32]byte
+	peerPK, err := ecdh.X25519().NewPublicKey(peerRaw)
+	if err != nil {
+		return boxKey, err
+	}
+	shared, err := pair.ecdhSK.ECDH(peerPK)
+	if err != nil {
+		return boxKey, err
+	}
+	defer clear(shared)
+
+	var zero16 [16]byte
+	var sharedArr [32]byte
+	copy(sharedArr[:], shared)
+	defer clear(sharedArr[:])
+
+	salsa.HSalsa20(&boxKey, &zero16, &sharedArr, &salsa.Sigma)
+	return boxKey, nil
+}
+
+// Seal encrypts and authenticates input for recipient.
+// For AlgXWingMLDSA44, produces an xkv2 Sign-in-HPKE ciphertext.
+// For AlgX25519, produces an xkv1 NaCl box ciphertext with a random nonce.
 func (pair *ckp) Seal(input []byte, recipient string) ([]byte, error) {
 	return pair.SealWithRand(input, recipient, rand.Reader)
 }
@@ -159,55 +345,200 @@ func (pair *ckp) SealWithRand(input []byte, recipient string, rr io.Reader) ([]b
 	if pair.wiped {
 		return nil, ErrInvalidCurveKey
 	}
+	if pair.alg == AlgXWingMLDSA44 {
+		return pair.sealV2(input, recipient, rr)
+	}
+	return pair.sealV1(input, recipient, rr)
+}
+
+func (pair *ckp) sealV1(input []byte, recipient string, rr io.Reader) ([]byte, error) {
 	var (
 		rpub  [curveKeyLen]byte
 		nonce [curveNonceLen]byte
 		out   [vlen + curveNonceLen]byte
-		err   error
 	)
-
-	if err = decodePubCurveKey(recipient, rpub[:]); err != nil {
+	if err := decodePubCurveKey(recipient, rpub[:]); err != nil {
 		return nil, ErrInvalidRecipient
+	}
+	boxKey, err := pair.x25519SharedBoxKey(rpub[:])
+	if err != nil {
+		return nil, ErrInvalidRecipient
+	}
+	defer clear(boxKey[:])
+
+	if rr == nil {
+		rr = rand.Reader
 	}
 	if _, err := io.ReadFull(rr, nonce[:]); err != nil {
 		return nil, err
 	}
-	copy(out[:vlen], []byte(XKeyVersionV1))
+	copy(out[:vlen], XKeyVersionV1)
 	copy(out[vlen:], nonce[:])
-	return box.Seal(out[:], input, &nonce, &rpub, &pair.seed), nil
+	return box.SealAfterPrecomputation(out[:], input, &nonce, &boxKey), nil
 }
 
+func (pair *ckp) sealV2(input []byte, recipient string, rr io.Reader) ([]byte, error) {
+	if rr != nil && rr != rand.Reader {
+		if fips140.Enforced() {
+			return nil, ErrCustomEntropyFIPS
+		}
+		return nil, ErrCustomEntropyUnsupported
+	}
+	recipKEMPub, _, recipDigest, err := decodeXWingPeerKey(recipient)
+	if err != nil {
+		return nil, ErrInvalidRecipient
+	}
+
+	info := buildXKV2Info(pair.selfDigest[:], recipDigest)
+	enc, senderCtx, err := hpke.NewSender(recipKEMPub, hpke.HKDFSHA256(), hpke.AES256GCM(), info)
+	if err != nil {
+		return nil, err
+	}
+
+	authBind, err := senderCtx.Export(xkv2AuthExpLabel, sha256.Size)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(authBind)
+
+	msgHash := sha256.Sum256(input)
+	var sigInput [sha256.Size * 2]byte
+	copy(sigInput[:sha256.Size], authBind)
+	copy(sigInput[sha256.Size:], msgHash[:])
+	defer clear(sigInput[:])
+
+	sig, err := pair.mldsaSK.Sign(nil, sigInput[:], &mldsa.Options{Context: xkv2MLDSAContext})
+	if err != nil {
+		return nil, err
+	}
+
+	aad := make([]byte, v2len+len(enc))
+	copy(aad[:v2len], XKeyVersionV2)
+	copy(aad[v2len:], enc)
+
+	inner := make([]byte, len(sig)+len(input))
+	copy(inner, sig)
+	copy(inner[len(sig):], input)
+	defer clear(inner)
+
+	ct, err := senderCtx.Seal(aad, inner)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]byte, len(aad)+len(ct))
+	copy(out, aad)
+	copy(out[len(aad):], ct)
+	return out, nil
+}
+
+// Open decrypts and verifies sender authentication on input.
 func (pair *ckp) Open(input []byte, sender string) ([]byte, error) {
 	if pair.wiped {
 		return nil, ErrInvalidCurveKey
 	}
-	if len(input) <= vlen+curveNonceLen {
+	if pair.alg == AlgXWingMLDSA44 {
+		return pair.openV2(input, sender)
+	}
+	return pair.openV1(input, sender)
+}
+
+func (pair *ckp) openV1(input []byte, sender string) ([]byte, error) {
+	if len(input) < vlen {
+		return nil, ErrInvalidEncrypted
+	}
+	if !bytes.Equal(input[:vlen], []byte(XKeyVersionV1)) {
+		return nil, ErrInvalidEncVersion
+	}
+	if len(input) < vlen+curveNonceLen+box.Overhead {
 		return nil, ErrInvalidEncrypted
 	}
 	var (
 		spub  [curveKeyLen]byte
 		nonce [curveNonceLen]byte
-		err   error
 	)
-	if !bytes.Equal(input[:vlen], []byte(XKeyVersionV1)) {
-		return nil, ErrInvalidEncVersion
-	}
 	copy(nonce[:], input[vlen:vlen+curveNonceLen])
 
-	if err = decodePubCurveKey(sender, spub[:]); err != nil {
+	if err := decodePubCurveKey(sender, spub[:]); err != nil {
 		return nil, ErrInvalidSender
 	}
+	boxKey, err := pair.x25519SharedBoxKey(spub[:])
+	if err != nil {
+		return nil, ErrInvalidSender
+	}
+	defer clear(boxKey[:])
 
-	decrypted, ok := box.Open(nil, input[vlen+curveNonceLen:], &nonce, &spub, &pair.seed)
+	decrypted, ok := box.OpenAfterPrecomputation(nil, input[vlen+curveNonceLen:], &nonce, &boxKey)
 	if !ok {
 		return nil, ErrCouldNotDecrypt
 	}
 	return decrypted, nil
 }
 
+func (pair *ckp) openV2(input []byte, sender string) ([]byte, error) {
+	if len(input) < v2len {
+		return nil, ErrInvalidEncrypted
+	}
+	if !bytes.Equal(input[:v2len], []byte(XKeyVersionV2)) {
+		return nil, ErrInvalidEncVersion
+	}
+	if len(input) < xkv2MinLen {
+		return nil, ErrInvalidEncrypted
+	}
+
+	_, senderMLDSAPub, senderDigest, err := decodeXWingPeerKey(sender)
+	if err != nil {
+		return nil, ErrInvalidSender
+	}
+
+	aad := input[:v2len+xwingEncSize]
+	enc := input[v2len : v2len+xwingEncSize]
+	ct := input[v2len+xwingEncSize:]
+
+	info := buildXKV2Info(senderDigest, pair.selfDigest[:])
+	recipCtx, err := hpke.NewRecipient(enc, pair.xwingSK, hpke.HKDFSHA256(), hpke.AES256GCM(), info)
+	if err != nil {
+		return nil, ErrCouldNotDecrypt
+	}
+
+	inner, err := recipCtx.Open(aad, ct)
+	if err != nil {
+		return nil, ErrCouldNotDecrypt
+	}
+	defer clear(inner)
+
+	if len(inner) < mldsa.MLDSA44SignatureSize {
+		return nil, ErrCouldNotDecrypt
+	}
+	sig := inner[:mldsa.MLDSA44SignatureSize]
+	pt := inner[mldsa.MLDSA44SignatureSize:]
+
+	authBind, err := recipCtx.Export(xkv2AuthExpLabel, sha256.Size)
+	if err != nil {
+		return nil, ErrCouldNotDecrypt
+	}
+	defer clear(authBind)
+
+	msgHash := sha256.Sum256(pt)
+	var sigInput [sha256.Size * 2]byte
+	copy(sigInput[:sha256.Size], authBind)
+	copy(sigInput[sha256.Size:], msgHash[:])
+	defer clear(sigInput[:])
+
+	if err := mldsa.Verify(senderMLDSAPub, sigInput[:], sig, &mldsa.Options{Context: xkv2MLDSAContext}); err != nil {
+		return nil, ErrCouldNotDecrypt
+	}
+	return bytes.Clone(pt), nil
+}
+
 // Wipe will randomize the contents of the secret key and invalidate the KeyPair.
 func (pair *ckp) Wipe() {
 	io.ReadFull(rand.Reader, pair.seed[:])
+	clear(pair.selfDigest[:])
+	pair.ecdhSK = nil
+	pair.xwingSK = nil
+	pair.mldsaSK = nil
+	pair.alg = AlgUnknown
 	pair.wiped = true
 }
 

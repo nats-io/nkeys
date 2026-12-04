@@ -16,6 +16,7 @@ package nkeys
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/hpke"
 	"crypto/mldsa"
 	"crypto/sha256"
 	"crypto/sha512"
@@ -75,13 +76,19 @@ const (
 	// AlgX25519 is classical X25519 for curve encryption keys (PrefixByteCurve).
 	AlgX25519 Alg = 4
 
+	// AlgXWingMLDSA44 is authenticated composite X-Wing (MLKEM768-X25519) + ML-DSA-44
+	// for post-quantum curve encryption keys (PrefixByteCurve, default for new curve keys).
+	AlgXWingMLDSA44 Alg = 5
+
 	// AlgUnknown represents an unknown or invalid algorithm.
 	AlgUnknown Alg = 0xFF
 )
 
 // RFC 4648 Base32 indices for the <Role>PQ<Param> post-quantum wire header.
 // 'P' = 15 (0b01111), 'Q' = 16 (0b10000).
-// Param characters match NIST security categories: '2'=26 (ML-DSA-44), '3'=27 (ML-DSA-65), '5'=29 (ML-DSA-87).
+// Param characters:
+//   - '2'=26 (ML-DSA-44), '3'=27 (ML-DSA-65), '5'=29 (ML-DSA-87)
+//   - 'W'=22 (X-Wing + ML-DSA-44 composite XKey)
 const (
 	pqLeadLow3  byte = 0x03 // top 3 bits of 'P' (0b011) placed in b0[2:0]
 	pqByte1Mask byte = 0xFE // b1[7:1] = 0b11_10000 (low 2 bits of 'P' + 5 bits of 'Q')
@@ -89,9 +96,10 @@ const (
 	pqIDBit     byte = 0x08 // b2[3]: 0 = full public/private key, 1 = canonical hash ID
 	pqSeedB1Low byte = 0x1F // b1[5:0] in 4-byte PQ seed header = 'P' (01111) + MSB of 'Q' (1)
 
-	pqParamMLDSA44 byte = 26 // Base32 '2'
-	pqParamMLDSA65 byte = 27 // Base32 '3'
-	pqParamMLDSA87 byte = 29 // Base32 '5'
+	pqParamMLDSA44      byte = 26 // Base32 '2'
+	pqParamMLDSA65      byte = 27 // Base32 '3'
+	pqParamMLDSA87      byte = 29 // Base32 '5'
+	pqParamXWingMLDSA44 byte = 22 // Base32 'W'
 )
 
 // String returns the human-readable algorithm name.
@@ -107,6 +115,8 @@ func (a Alg) String() string {
 		return "ml-dsa-87"
 	case AlgX25519:
 		return "x25519"
+	case AlgXWingMLDSA44:
+		return "xwing-ml-dsa-44"
 	default:
 		return "unknown"
 	}
@@ -124,6 +134,8 @@ func (a Alg) pqParam() (byte, error) {
 		return pqParamMLDSA65, nil
 	case AlgMLDSA87:
 		return pqParamMLDSA87, nil
+	case AlgXWingMLDSA44:
+		return pqParamXWingMLDSA44, nil
 	default:
 		return 0, ErrInvalidAlgorithm
 	}
@@ -137,6 +149,8 @@ func algFromPQParam(param byte) (Alg, error) {
 		return AlgMLDSA65, nil
 	case pqParamMLDSA87:
 		return AlgMLDSA87, nil
+	case pqParamXWingMLDSA44:
+		return AlgXWingMLDSA44, nil
 	default:
 		return AlgUnknown, ErrInvalidAlgorithm
 	}
@@ -165,6 +179,8 @@ func (a Alg) publicKeySize() int {
 		return mldsa.MLDSA65PublicKeySize
 	case AlgMLDSA87:
 		return mldsa.MLDSA87PublicKeySize
+	case AlgXWingMLDSA44:
+		return xwingMLDSA44PubKeySize
 	default:
 		return 0
 	}
@@ -174,7 +190,7 @@ func (a Alg) idDigestSize() int {
 	switch a {
 	case AlgEd25519, AlgX25519:
 		return ed25519.PublicKeySize
-	case AlgMLDSA44:
+	case AlgMLDSA44, AlgXWingMLDSA44:
 		return sha256.Size
 	case AlgMLDSA65:
 		return sha512.Size384
@@ -282,7 +298,7 @@ func hashPublicKeyID(prefix PrefixByte, alg Alg, rawPubKey []byte) ([]byte, erro
 		return nil, err
 	}
 	switch alg {
-	case AlgMLDSA44:
+	case AlgMLDSA44, AlgXWingMLDSA44:
 		h := sha256.New()
 		h.Write(hdr)
 		h.Write(rawPubKey)
@@ -608,9 +624,22 @@ func decodePublicKey(public string) (PrefixByte, Alg, []byte, *mldsa.PublicKey, 
 		return pre, alg, key, nil, nil
 	}
 
-	// Post-quantum signing key: explicit isID bit distinguishes hash IDs from full public keys.
+	// Post-quantum keys: explicit isID bit distinguishes hash IDs from full public keys.
 	if isID {
 		return PrefixByteUnknown, AlgUnknown, nil, nil, ErrKeyIDNotPublicKey
+	}
+	if alg == AlgXWingMLDSA44 {
+		if len(key) != xwingMLDSA44PubKeySize {
+			return PrefixByteUnknown, AlgUnknown, nil, nil, ErrInvalidPublicKey
+		}
+		if _, err := hpke.MLKEM768X25519().NewPublicKey(key[:xwingPubKeySize]); err != nil {
+			return PrefixByteUnknown, AlgUnknown, nil, nil, ErrInvalidPublicKey
+		}
+		pk, err := mldsa.NewPublicKey(mldsa.MLDSA44(), key[xwingPubKeySize:])
+		if err != nil {
+			return PrefixByteUnknown, AlgUnknown, nil, nil, ErrInvalidPublicKey
+		}
+		return pre, alg, key, pk, nil
 	}
 	if len(key) != alg.publicKeySize() {
 		return PrefixByteUnknown, AlgUnknown, nil, nil, ErrInvalidPublicKey
@@ -763,6 +792,11 @@ func IsValidOperatorID(src string) bool {
 	return isValidID(src, PrefixByteOperator)
 }
 
+// IsValidCurveID will decode and verify that the string is a valid Curve ID.
+func IsValidCurveID(src string) bool {
+	return isValidID(src, PrefixByteCurve)
+}
+
 func isValidID(src string, expected PrefixByte) bool {
 	prefix, _, _, err := decodeID(src)
 	return err == nil && prefix == expected
@@ -793,13 +827,13 @@ func checkValidPublicPrefixByte(prefix PrefixByte) error {
 func checkValidAlgForPrefix(prefix PrefixByte, alg Alg) error {
 	switch prefix {
 	case PrefixByteCurve:
-		if alg == AlgX25519 {
+		if alg == AlgX25519 || alg == AlgXWingMLDSA44 {
 			return nil
 		}
 		return ErrInvalidAlgorithm
 	case PrefixBytePrivate:
 		switch alg {
-		case AlgEd25519, AlgX25519, AlgMLDSA44, AlgMLDSA65, AlgMLDSA87:
+		case AlgEd25519, AlgX25519, AlgMLDSA44, AlgMLDSA65, AlgMLDSA87, AlgXWingMLDSA44:
 			return nil
 		}
 		return ErrInvalidAlgorithm

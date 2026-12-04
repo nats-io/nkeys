@@ -263,6 +263,56 @@ func TestPEMInteropFIPS(t *testing.T) {
 	}
 }
 
+func TestXKeysFIPSMode(t *testing.T) {
+	// Standalone X25519 must fail cleanly (no panic) in fips140=only mode.
+	if _, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteCurve, nkeys.AlgX25519); err == nil {
+		t.Fatal("expected AlgX25519 key generation to fail in fips140=only mode")
+	}
+	if _, err := nkeys.FromRawSeed(nkeys.PrefixByteCurve, nkeys.AlgX25519, make([]byte, 32)); err == nil {
+		t.Fatal("expected AlgX25519 FromRawSeed to fail in fips140=only mode")
+	}
+
+	// PQ XKeys (AlgXWingMLDSA44) require ML-DSA in the active FIPS module.
+	if !mldsaAvailableInModule() {
+		if _, err := nkeys.CreateCurveKeys(); err == nil {
+			t.Fatal("expected CreateCurveKeys to fail when ML-DSA is unavailable in module")
+		}
+		return
+	}
+
+	sender, err := nkeys.CreateCurveKeys()
+	if err != nil {
+		t.Fatalf("CreateCurveKeys in fips140=only: %v", err)
+	}
+	recip, err := nkeys.CreateCurveKeys()
+	if err != nil {
+		t.Fatalf("CreateCurveKeys recipient in fips140=only: %v", err)
+	}
+	senderPub, err := sender.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipPub, err := recip.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := []byte("fips140=only xkv2 auth callout payload")
+	ct, err := sender.Seal(msg, recipPub)
+	if err != nil {
+		t.Fatalf("Seal xkv2 in fips140=only: %v", err)
+	}
+	pt, err := recip.Open(ct, senderPub)
+	if err != nil || !bytes.Equal(pt, msg) {
+		t.Fatalf("Open xkv2 in fips140=only: got (%q, %v)", pt, err)
+	}
+	if _, err := sender.SealWithRand(msg, recipPub, bytes.NewReader(make([]byte, 32))); !errors.Is(err, nkeys.ErrCustomEntropyFIPS) {
+		t.Fatalf("SealWithRand(custom) in fips140=only: err = %v, want %v", err, nkeys.ErrCustomEntropyFIPS)
+	}
+	if _, err := nkeys.CreateCurveKeysWithRand(bytes.NewReader(make([]byte, 32))); !errors.Is(err, nkeys.ErrCustomEntropyFIPS) {
+		t.Fatalf("CreateCurveKeysWithRand(custom) in fips140=only: err = %v, want %v", err, nkeys.ErrCustomEntropyFIPS)
+	}
+}
+
 func mustDecodeHex(t *testing.T, s string) []byte {
 	t.Helper()
 	b, err := hex.DecodeString(s)

@@ -458,7 +458,7 @@ func TestMatchPublicKeyToIDErrors(t *testing.T) {
 
 func TestInvalidAlgorithmsAndCorruptKeysRejected(t *testing.T) {
 	rawSeed := make([]byte, seedLen)
-	for _, badAlg := range []Alg{Alg(5), Alg(6), Alg(7), AlgUnknown} {
+	for _, badAlg := range []Alg{Alg(6), Alg(7), AlgUnknown} {
 		if _, err := CreatePairWithAlg(PrefixByteUser, badAlg); !errors.Is(err, ErrInvalidAlgorithm) {
 			t.Fatalf("CreatePairWithAlg(%v) = %v, want %v", badAlg, err, ErrInvalidAlgorithm)
 		}
@@ -473,9 +473,12 @@ func TestInvalidAlgorithmsAndCorruptKeysRejected(t *testing.T) {
 		}
 	}
 
-	// AlgX25519 is invalid for signing prefixes, and signing algs are invalid for Curve.
+	// Curve algorithms are invalid for signing prefixes, and signing algs are invalid for Curve.
 	if _, err := CreatePairWithAlg(PrefixByteUser, AlgX25519); !errors.Is(err, ErrInvalidAlgorithm) {
 		t.Fatalf("CreatePairWithAlg(User, X25519) = %v, want %v", err, ErrInvalidAlgorithm)
+	}
+	if _, err := CreatePairWithAlg(PrefixByteUser, AlgXWingMLDSA44); !errors.Is(err, ErrInvalidAlgorithm) {
+		t.Fatalf("CreatePairWithAlg(User, XWingMLDSA44) = %v, want %v", err, ErrInvalidAlgorithm)
 	}
 	if _, err := CreatePairWithAlg(PrefixByteCurve, AlgMLDSA44); !errors.Is(err, ErrInvalidAlgorithm) {
 		t.Fatalf("CreatePairWithAlg(Curve, MLDSA44) = %v, want %v", err, ErrInvalidAlgorithm)

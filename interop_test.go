@@ -164,7 +164,7 @@ func TestSigningKeyInteropPEMAndCrypto(t *testing.T) {
 }
 
 func TestCurveKeyInteropPEMAndCrypto(t *testing.T) {
-	kp, err := CreateCurveKeys()
+	kp, err := CreatePairWithAlg(PrefixByteCurve, AlgX25519)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestCurveKeyInteropPEMAndCrypto(t *testing.T) {
 	}
 
 	// Verify Seal/Open still works after PEM import.
-	peer, _ := CreateCurveKeys()
+	peer, _ := CreatePairWithAlg(PrefixByteCurve, AlgX25519)
 	peerPub, _ := peer.PublicKey()
 	ct, err := fromPriv.Seal([]byte("secret"), peerPub)
 	if err != nil {
@@ -217,6 +217,24 @@ func TestCurveKeyInteropPEMAndCrypto(t *testing.T) {
 	pt, err := peer.Open(ct, wantPub)
 	if err != nil || string(pt) != "secret" {
 		t.Fatalf("Open = (%q, %v), want (%q, nil)", pt, err, "secret")
+	}
+
+	// Composite PQ curve keys (AlgXWingMLDSA44) have no stdlib PKIX/PKCS#8 PEM mapping yet.
+	pqCurve, err := CreateCurveKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CryptoPublicKey(pqCurve); !errors.Is(err, ErrInvalidAlgorithm) {
+		t.Fatalf("CryptoPublicKey(XPQW) = %v, want %v", err, ErrInvalidAlgorithm)
+	}
+	if _, err := PublicKeyPEM(pqCurve); !errors.Is(err, ErrInvalidAlgorithm) {
+		t.Fatalf("PublicKeyPEM(XPQW) = %v, want %v", err, ErrInvalidAlgorithm)
+	}
+	if _, err := PrivateKeyPEM(pqCurve); !errors.Is(err, ErrInvalidAlgorithm) {
+		t.Fatalf("PrivateKeyPEM(XPQW) = %v, want %v", err, ErrInvalidAlgorithm)
+	}
+	if _, err := CryptoSigner(pqCurve); !errors.Is(err, ErrInvalidCurveKeyOperation) {
+		t.Fatalf("CryptoSigner(XPQW) = %v, want %v", err, ErrInvalidCurveKeyOperation)
 	}
 }
 
@@ -262,7 +280,7 @@ func TestInteropErrors(t *testing.T) {
 	if _, err := FromPrivateKeyPEM(PrefixByteCurve, privPEM); !errors.Is(err, ErrIncompatibleKey) {
 		t.Fatalf("FromPrivateKeyPEM(Curve, mldsa) = %v, want %v", err, ErrIncompatibleKey)
 	}
-	ckp, _ := CreateCurveKeys()
+	ckp, _ := CreatePairWithAlg(PrefixByteCurve, AlgX25519)
 	curvePubPEM, _ := PublicKeyPEM(ckp)
 	curvePrivPEM, _ := PrivateKeyPEM(ckp)
 	if _, err := FromPublicKeyPEM(PrefixByteUser, curvePubPEM); !errors.Is(err, ErrIncompatibleKey) {

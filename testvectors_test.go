@@ -131,11 +131,17 @@ func buildTestVectors(t *testing.T) testVectorFile {
 			alg:     AlgX25519,
 			seedHex: "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
 		},
+		{
+			name:    "xwing-ml-dsa-44-curve",
+			prefix:  PrefixByteCurve,
+			alg:     AlgXWingMLDSA44,
+			seedHex: "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+		},
 	}
 
 	vf := testVectorFile{
 		Version:     Version,
-		Description: "Cross-language test vectors for NATS NKeys (<Role>PQ<Param> ML-DSA-44/65/87, Ed25519, X25519). Signing vectors use deterministic empty-context ML-DSA/Ed25519 KATs; runtime kp.Sign() uses hedged ML-DSA signing with an empty context.",
+		Description: "Cross-language test vectors for NATS NKeys (<Role>PQ<Param> ML-DSA-44/65/87, Ed25519, X25519, and X-Wing + ML-DSA-44 XKeys). Signing vectors use deterministic empty-context ML-DSA/Ed25519 KATs; runtime kp.Sign() uses hedged ML-DSA signing with an empty context.",
 	}
 
 	var firstPQID, firstPQPub, firstPQSeed string
@@ -164,13 +170,16 @@ func buildTestVectors(t *testing.T) testVectorFile {
 		if err != nil {
 			t.Fatal(err)
 		}
-		pubPEM, err := PublicKeyPEM(kp)
-		if err != nil {
-			t.Fatal(err)
-		}
-		privPEM, err := PrivateKeyPEM(kp)
-		if err != nil {
-			t.Fatal(err)
+		var pubPEM, privPEM []byte
+		if s.alg != AlgXWingMLDSA44 {
+			pubPEM, err = PublicKeyPEM(kp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			privPEM, err = PrivateKeyPEM(kp)
+			if err != nil {
+				t.Fatal(err)
+			}
 		}
 		_, rawPub, err := Decode(s.prefix, []byte(pub))
 		if err != nil {
@@ -181,7 +190,7 @@ func buildTestVectors(t *testing.T) testVectorFile {
 			t.Fatal(err)
 		}
 		idHdrLen := 1
-		if s.alg.isMLDSA() {
+		if s.alg.isMLDSA() || s.alg == AlgXWingMLDSA44 {
 			idHdrLen = 3
 		}
 
@@ -373,8 +382,8 @@ func TestCrossLanguageVectors(t *testing.T) {
 	if err := json.Unmarshal(data, &vf); err != nil {
 		t.Fatalf("unmarshal %s: %v", vecPath, err)
 	}
-	if len(vf.Vectors) != 9 {
-		t.Fatalf("expected 9 vectors, got %d", len(vf.Vectors))
+	if len(vf.Vectors) != 10 {
+		t.Fatalf("expected 10 vectors, got %d", len(vf.Vectors))
 	}
 
 	for _, v := range vf.Vectors {
@@ -447,28 +456,43 @@ func TestCrossLanguageVectors(t *testing.T) {
 				t.Fatal("expected IsValidID = true")
 			}
 
-			// Verify PEM round-trips match vector strings verbatim.
-			pubPEM, err := PublicKeyPEM(kp)
-			if err != nil || string(pubPEM) != v.PublicKeyPEM {
-				t.Fatalf("PublicKeyPEM mismatch (err %v)", err)
+			// Verify PEM round-trips match vector strings verbatim where supported.
+			if v.PublicKeyPEM != "" {
+				pubPEM, err := PublicKeyPEM(kp)
+				if err != nil || string(pubPEM) != v.PublicKeyPEM {
+					t.Fatalf("PublicKeyPEM mismatch (err %v)", err)
+				}
+				privPEM, err := PrivateKeyPEM(kp)
+				if err != nil || string(privPEM) != v.PrivateKeyPEM {
+					t.Fatalf("PrivateKeyPEM mismatch (err %v)", err)
+				}
+				fromPubPEM, err := FromPublicKeyPEM(pre, pubPEM)
+				if err != nil {
+					t.Fatalf("FromPublicKeyPEM: %v", err)
+				}
+				if gotPub, err := fromPubPEM.PublicKey(); err != nil || gotPub != v.PublicKey {
+					t.Fatalf("FromPublicKeyPEM PublicKey mismatch: %v", err)
+				}
+				fromPrivPEM, err := FromPrivateKeyPEM(pre, privPEM)
+				if err != nil {
+					t.Fatalf("FromPrivateKeyPEM: %v", err)
+				}
+				if gotSeed, err := fromPrivPEM.Seed(); err != nil || !bytes.Equal(gotSeed, seed) {
+					t.Fatalf("FromPrivateKeyPEM Seed mismatch: %v", err)
+				}
 			}
-			privPEM, err := PrivateKeyPEM(kp)
-			if err != nil || string(privPEM) != v.PrivateKeyPEM {
-				t.Fatalf("PrivateKeyPEM mismatch (err %v)", err)
-			}
-			fromPubPEM, err := FromPublicKeyPEM(pre, pubPEM)
-			if err != nil {
-				t.Fatalf("FromPublicKeyPEM: %v", err)
-			}
-			if gotPub, err := fromPubPEM.PublicKey(); err != nil || gotPub != v.PublicKey {
-				t.Fatalf("FromPublicKeyPEM PublicKey mismatch: %v", err)
-			}
-			fromPrivPEM, err := FromPrivateKeyPEM(pre, privPEM)
-			if err != nil {
-				t.Fatalf("FromPrivateKeyPEM: %v", err)
-			}
-			if gotSeed, err := fromPrivPEM.Seed(); err != nil || !bytes.Equal(gotSeed, seed) {
-				t.Fatalf("FromPrivateKeyPEM Seed mismatch: %v", err)
+
+			// Curve keys: verify self Seal/Open round-trip.
+			if pre == PrefixByteCurve {
+				pt := []byte("vector curve round-trip")
+				ct, err := kpSeed.Seal(pt, v.PublicKey)
+				if err != nil {
+					t.Fatalf("Seal: %v", err)
+				}
+				got, err := kpSeed.Open(ct, v.PublicKey)
+				if err != nil || !bytes.Equal(got, pt) {
+					t.Fatalf("Open: got (%q, %v)", got, err)
+				}
 			}
 
 			// Signing vectors must carry a signature and reproduce deterministic KAT bytes.

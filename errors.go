@@ -46,6 +46,7 @@ const (
 	ErrKeyIDMismatch            = nkeysError("nkeys: public key does not match ID")
 	ErrKeyIDNotPublicKey        = nkeysError("nkeys: key ID is not a public key")
 	ErrCustomEntropyFIPS        = nkeysError("nkeys: custom entropy reader is not allowed in FIPS 140-3 only mode")
+	ErrCustomEntropyUnsupported = nkeysError("nkeys: custom entropy reader is not supported for this operation")
 )
 
 type nkeysError string

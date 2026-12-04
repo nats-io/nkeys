@@ -41,7 +41,7 @@ func usage() {
 	log.Fatalf(`Usage: nk [options]
     -v                    Show version
     -gen <type>           Generate key for [user|account|server|cluster|operator|curve|x25519]
-    -alg <alg>            Algorithm for -gen: [ml-dsa-44|ml-dsa-65|ml-dsa-87|ed25519|x25519] (default ml-dsa-44, x25519 for curve)
+    -alg <alg>            Algorithm for -gen: [ml-dsa-44|ml-dsa-65|ml-dsa-87|ed25519|xwing-ml-dsa-44|x25519] (default ml-dsa-44; xwing-ml-dsa-44 for curve; x25519 for x25519)
     -sign <file>          Sign <file> with -inkey <keyfile>
     -verify <file>        Verify <file> with -inkey <keyfile> or -pubin <public> and -sigfile <file>
     -inkey <file>         Input seed file
@@ -67,7 +67,7 @@ func main() {
 	var verifyFile = flag.String("verify", "", "Verify <file> with -inkey <keyfile> or -pubin <public> and -sigfile <file>")
 
 	var keyType = flag.String("gen", "", "Generate key for <type>, e.g. nk -gen user")
-	var algName = flag.String("alg", "", "Algorithm for -gen: [ml-dsa-44|ml-dsa-65|ml-dsa-87|ed25519|x25519]")
+	var algName = flag.String("alg", "", "Algorithm for -gen: [ml-dsa-44|ml-dsa-65|ml-dsa-87|ed25519|xwing-ml-dsa-44|x25519]")
 	var pubout = flag.Bool("pubout", false, "Output public key")
 	var idout = flag.Bool("idout", false, "Output canonical key ID")
 	var pemOut = flag.Bool("pem", false, "Export key in standard PEM format")
@@ -90,7 +90,7 @@ func main() {
 	// Create Key
 	if *keyType != "" {
 		pre := preForType(*keyType)
-		alg := algForFlag(pre, *algName)
+		alg := algForFlag(*keyType, pre, *algName)
 		var kp nkeys.KeyPair
 		if *vanPre != "" {
 			kp = createVanityKey(pre, alg, *vanPre, *entropy, *vanMax)
@@ -326,13 +326,22 @@ func preForType(keyType string) nkeys.PrefixByte {
 	return nkeys.PrefixByteUnknown
 }
 
-func algForFlag(pre nkeys.PrefixByte, algName string) nkeys.Alg {
+func algForFlag(keyType string, pre nkeys.PrefixByte, algName string) nkeys.Alg {
 	algName = strings.ToLower(strings.TrimSpace(algName))
 	if pre == nkeys.PrefixByteCurve {
-		if algName == "" || algName == "x25519" {
+		switch algName {
+		case "":
+			if strings.EqualFold(keyType, "x25519") {
+				return nkeys.AlgX25519
+			}
+			return nkeys.AlgXWingMLDSA44
+		case "xwing-ml-dsa-44", "xwing", "x-wing":
+			return nkeys.AlgXWingMLDSA44
+		case "x25519":
 			return nkeys.AlgX25519
+		default:
+			log.Fatalf("Curve keys support -alg [xwing-ml-dsa-44|x25519] (got %q)", algName)
 		}
-		log.Fatalf("Curve keys only support -alg x25519 (got %q)", algName)
 	}
 	switch algName {
 	case "", "ml-dsa-44", "mldsa44":
