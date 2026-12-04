@@ -26,14 +26,13 @@ import (
 	"strings"
 
 	"golang.org/x/crypto/nacl/box"
-	"golang.org/x/crypto/salsa20/salsa"
 )
 
 // Asymmetric authenticated encryption for NATS XKeys:
 //   - xkv2 (default, AlgXWingMLDSA44): Sign-in-HPKE using MLKEM768-X25519 (X-Wing),
 //     HKDF-SHA256, AES-256-GCM, and an encrypted ML-DSA-44 sender signature.
 //   - xkv1 (legacy, AlgX25519): NaCl box (X25519 + HSalsa20 + XSalsa20-Poly1305)
-//     using error-returning crypto/ecdh X25519 agreement.
+//     validated with error-returning crypto/ecdh X25519 agreement.
 
 const (
 	curveKeyLen   = 32
@@ -319,18 +318,17 @@ func (pair *ckp) x25519SharedBoxKey(peerRaw []byte) ([32]byte, error) {
 	if err != nil {
 		return boxKey, err
 	}
+	// Validate via error-returning crypto/ecdh X25519 to reject low-order Curve25519
+	// points and enforce FIPS 140-3 mode before delegating to nacl/box.Precompute.
 	shared, err := pair.ecdhSK.ECDH(peerPK)
 	if err != nil {
 		return boxKey, err
 	}
-	defer clear(shared)
+	clear(shared)
 
-	var zero16 [16]byte
-	var sharedArr [32]byte
-	copy(sharedArr[:], shared)
-	defer clear(sharedArr[:])
-
-	salsa.HSalsa20(&boxKey, &zero16, &sharedArr, &salsa.Sigma)
+	var peerArr [curveKeyLen]byte
+	copy(peerArr[:], peerRaw)
+	box.Precompute(&boxKey, &peerArr, &pair.seed)
 	return boxKey, nil
 }
 
