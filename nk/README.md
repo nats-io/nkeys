@@ -47,7 +47,7 @@ Input full public key file (used with `-verify`, `-idout`, or `-pem`).
 
 `-pubout`
 
-Output the full encoded public key (or PKIX public key PEM when combined with `-pem`).
+Output the full encoded public key (or PKIX public key PEM when combined with `-pem`). Note: when combined with `-gen`, the secret seed (or PKCS#8 private key PEM with `-pem`) is always printed first, followed by the public output. To export only a public key PEM for distribution, use `nk -inkey user.seed -pem -pubout` or `nk -pubin user.pub -pem`.
 
 `-idout`
 
@@ -55,7 +55,7 @@ Output the canonical key ID (60-character SHA-256 hash ID for ML-DSA-44 and X-Wi
 
 `-pem`
 
-Export keys in standard RFC 5280 PKIX (`PUBLIC KEY`) or RFC 5958 PKCS#8 (`PRIVATE KEY`, seed-only RFC 9881 for ML-DSA) PEM format. Supported for `ml-dsa-44`, `ml-dsa-65`, `ml-dsa-87`, `ed25519`, and `x25519` (not supported for composite `xwing-ml-dsa-44`).
+Export keys in standard RFC 5280 PKIX (`PUBLIC KEY`) or RFC 5958 PKCS#8 (`PRIVATE KEY`, seed-only RFC 9881 for ML-DSA) PEM format. With `-gen`, prints the private key PEM first (plus the public key PEM if `-pubout` is also passed). With `-inkey`, prints the private key PEM by default or only the public key PEM if `-pubout` is passed. Supported for `ml-dsa-44`, `ml-dsa-65`, `ml-dsa-87`, `ed25519`, and `x25519` (not supported for composite `xwing-ml-dsa-44`).
 
 `-e file`
 
@@ -63,7 +63,7 @@ Entropy source file for `-gen`, e.g. `/dev/urandom`.
 
 `-pre vanity`
 
-Attempt to generate a key whose canonical ID starts with the given vanity prefix (case-insensitive RFC 4648 Base32 characters). For post-quantum keys, matching starts immediately after the 5-character header (`<Role>PQ<Param><idChar>`).
+Attempt to generate a key whose canonical ID starts with the given vanity prefix (case-insensitive RFC 4648 Base32 characters). For post-quantum keys, matching starts immediately after the 5-character header (`<Role>PQ<Param><idChar>`). For classical Ed25519/X25519 keys, the first vanity character after the role must be one of `A`–`D`.
 
 `-maxpre N`
 

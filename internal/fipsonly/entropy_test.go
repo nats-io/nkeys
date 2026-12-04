@@ -38,8 +38,8 @@ func TestCustomEntropyRefused(t *testing.T) {
 			}
 			t.Run("ed25519", func(t *testing.T) {
 				entropy := bytes.NewReader(make([]byte, 32))
-				if _, err := nkeys.CreatePairWithAlgAndRand(prefix, nkeys.AlgEd25519, entropy); err == nil {
-					t.Fatal("CreatePairWithAlgAndRand(ed25519) accepted caller-supplied entropy in FIPS-only mode")
+				if kp, err := nkeys.CreatePairWithAlgAndRand(prefix, nkeys.AlgEd25519, entropy); !errors.Is(err, nkeys.ErrCustomEntropyFIPS) || kp != nil {
+					t.Fatalf("CreatePairWithAlgAndRand(ed25519) = (%v, %v), want (nil, %v)", kp, err, nkeys.ErrCustomEntropyFIPS)
 				}
 			})
 			for _, alg := range []nkeys.Alg{nkeys.AlgMLDSA44, nkeys.AlgMLDSA65, nkeys.AlgMLDSA87} {

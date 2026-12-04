@@ -50,7 +50,7 @@ func CryptoPublicKey(kp KeyPair) (crypto.PublicKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	pre, alg, key, mldsaPub, err := decodePublicKey(pubStr)
+	pre, alg, key, mldsaPub, _, err := decodePublicKey(pubStr)
 	if err != nil {
 		return nil, err
 	}

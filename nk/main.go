@@ -17,7 +17,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/base32"
 	"encoding/base64"
 	"flag"
 	"fmt"
@@ -91,6 +90,9 @@ func main() {
 	if *keyType != "" {
 		pre := preForType(*keyType)
 		alg := algForFlag(*keyType, pre, *algName)
+		if *pemOut && alg == nkeys.AlgXWingMLDSA44 {
+			log.Fatalf("-pem is not supported for %s", alg)
+		}
 		var kp nkeys.KeyPair
 		if *vanPre != "" {
 			kp = createVanityKey(pre, alg, *vanPre, *entropy, *vanMax)
@@ -181,6 +183,9 @@ func printFromSeed(keyFile string, pubout, idout, pemOut bool) {
 		log.Fatal(err)
 	}
 	if pemOut {
+		if kp.Algorithm() == nkeys.AlgXWingMLDSA44 {
+			log.Fatalf("-pem is not supported for %s", kp.Algorithm())
+		}
 		if pubout {
 			pemBytes, err := nkeys.PublicKeyPEM(kp)
 			if err != nil {
@@ -233,6 +238,9 @@ func printFromPublic(pubFile string, idout, pemOut bool) {
 		log.Printf("%s", id)
 	}
 	if pemOut {
+		if kp.Algorithm() == nkeys.AlgXWingMLDSA44 {
+			log.Fatalf("-pem is not supported for %s", kp.Algorithm())
+		}
 		pemBytes, err := nkeys.PublicKeyPEM(kp)
 		if err != nil {
 			log.Fatal(err)
@@ -329,6 +337,9 @@ func preForType(keyType string) nkeys.PrefixByte {
 func algForFlag(keyType string, pre nkeys.PrefixByte, algName string) nkeys.Alg {
 	algName = strings.ToLower(strings.TrimSpace(algName))
 	if pre == nkeys.PrefixByteCurve {
+		if strings.EqualFold(keyType, "x25519") && algName != "" && algName != "x25519" {
+			log.Fatalf("-gen x25519 cannot be combined with -alg %q (use -gen curve -alg %s)", algName, algName)
+		}
 		switch algName {
 		case "":
 			if strings.EqualFold(keyType, "x25519") {
@@ -387,7 +398,19 @@ func (l *lockedReader) Read(p []byte) (int, error) {
 	return l.r.Read(p)
 }
 
-var b32Enc = base32.StdEncoding.WithPadding(base32.NoPadding)
+const base32Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+
+func isValidBase32Prefix(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if strings.IndexByte(base32Alphabet, s[i]) < 0 {
+			return false
+		}
+	}
+	return true
+}
 
 func vanityTarget(id string, alg nkeys.Alg) string {
 	// Classical keys have 1 fixed role char (index 0); index 1 is in A..D.
@@ -406,7 +429,7 @@ func vanityTarget(id string, alg nkeys.Alg) string {
 
 func createVanityKey(pre nkeys.PrefixByte, alg nkeys.Alg, vanity, entropy string, max int) nkeys.KeyPair {
 	vanity = strings.ToUpper(vanity)
-	if _, err := b32Enc.DecodeString(vanity); err != nil {
+	if !isValidBase32Prefix(vanity) {
 		log.Fatalf("Can not generate base32 encoded strings to match '%s'", vanity)
 	}
 	if (alg == nkeys.AlgEd25519 || alg == nkeys.AlgX25519) && !strings.ContainsRune("ABCD", rune(vanity[0])) {
@@ -426,16 +449,17 @@ func createVanityKey(pre nkeys.PrefixByte, alg nkeys.Alg, vanity, entropy string
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	ncpu := runtime.NumCPU()
-	if ncpu < 1 {
-		ncpu = 1
+	workers := runtime.GOMAXPROCS(0)
+	if workers < 1 {
+		workers = 1
 	}
 
 	var attempts atomic.Int64
 	found := make(chan nkeys.KeyPair, 1)
+	errCh := make(chan error, 1)
 	var wg sync.WaitGroup
 
-	for i := 0; i < ncpu; i++ {
+	for i := 0; i < workers; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -448,6 +472,11 @@ func createVanityKey(pre nkeys.PrefixByte, alg nkeys.Alg, vanity, entropy string
 				}
 				kp, err := nkeys.CreatePairWithAlgAndRand(pre, alg, rr)
 				if err != nil {
+					select {
+					case errCh <- err:
+						cancel()
+					default:
+					}
 					return
 				}
 				id, err := kp.ID()
@@ -470,6 +499,12 @@ func createVanityKey(pre nkeys.PrefixByte, alg nkeys.Alg, vanity, entropy string
 	select {
 	case kp := <-found:
 		return kp
+	default:
+	}
+	select {
+	case err := <-errCh:
+		log.Fatalf("Error creating %s (%s): %v", pre, alg, err)
+		return nil
 	default:
 		log.Fatalf("Failed to generate prefix after %d attempts", max)
 		return nil

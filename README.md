@@ -53,7 +53,7 @@ Post-quantum public keys are several kilobytes long, which is too large for comp
 
 - **Classical keys (`AlgEd25519`, `AlgX25519`)**: `ID()` equals `PublicKey()` (56 characters).
 - **Post-quantum keys (`<Role>PQ<Param>`)**: `ID()` is a domain-separated hash of the full public key: `H(fullPublicKeyHeader3B || rawPubKey)` using SHA-256 (`AlgMLDSA44`, `AlgXWingMLDSA44`), SHA-384 (`AlgMLDSA65`), or SHA-512 (`AlgMLDSA87`).
-- **Wire separation**: Post-quantum headers carry an explicit `isID` bit (Base32 character 4 is `Q`/`R` for hash IDs vs. `A`/`B` for full public keys). Full PQ public keys and PQ hash IDs are strictly disjoint:
+- **Wire separation**: Post-quantum headers carry an explicit `isID` bit (the 5th Base32 character, index 4, is `Q`/`R` for hash IDs vs. `A`/`B` for full public keys). Full PQ public keys and PQ hash IDs are strictly disjoint:
   - `FromPublicKey` and `IDFromPublicKey` return `ErrKeyIDNotPublicKey` if given a PQ hash ID.
   - `IsValidID` and role-specific validators (`IsValidUserID`, `IsValidAccountID`, `IsValidServerID`, `IsValidClusterID`, `IsValidOperatorID`, `IsValidCurveID`) accept classical public keys and PQ hash IDs, and reject full PQ public keys.
   - `MatchPublicKeyToID(pub, id)` verifies that a full public key corresponds to a given canonical ID.
@@ -82,7 +82,7 @@ data := []byte("Hello World")
 sig, err := user.Sign(data)
 err = user.Verify(data, sig)
 
-// Access the 32-byte seed, the only secret that needs to be stored safely.
+// Access the encoded seed (derived from 32 bytes of entropy), the only secret that needs to be stored safely.
 // seed = "SUPQ2ABAEERCGJBFEYTSQKJKFMWC2LRPGAYTEMZUGU3DOOBZHI5TYPJ6H6KR2"
 seed, err := user.Seed()
 
@@ -154,13 +154,15 @@ PEM/PKIX helpers support `AlgEd25519`, `AlgMLDSA44`, `AlgMLDSA65`, `AlgMLDSA87`,
 
 ## FIPS 140-3 & Cross-Language Test Vectors
 
-- **FIPS 140-3 (`GODEBUG=fips140=only`)**: `AlgMLDSA44`, `AlgMLDSA65`, `AlgMLDSA87`, `AlgEd25519`, and `AlgXWingMLDSA44` (`xkv2`) operate under Go's strict FIPS 140-3 mode. Classical `xkv1` (`XSalsa20-Poly1305`) fails cleanly in strict FIPS mode, and caller-supplied entropy readers are rejected with `ErrCustomEntropyFIPS`. *(Note: Go's certified module `GOFIPS140=certified` (`v1.0.0`) does not yet include `crypto/mldsa`.)*
-- **Cross-Language Test Vectors**: Deterministic test vectors covering all algorithms, PEM encodings, canonical hash IDs, and invalid-input cases are published in [`testvectors/nkeys_pq_vectors.json`](./testvectors/nkeys_pq_vectors.json).
+- **FIPS 140-3 (`GODEBUG=fips140=only`)**: `AlgMLDSA44`, `AlgMLDSA65`, `AlgMLDSA87`, `AlgEd25519`, and `AlgXWingMLDSA44` (`xkv2`) run under Go's strict `fips140=only` mode without failing (this describes Go runtime compatibility, not a NIST FIPS 140-3 validation claim for `xkv2` or X-Wing). Classical `xkv1` (`AlgX25519`) fails cleanly at key creation in `fips140=only` mode, and caller-supplied entropy readers are rejected with `ErrCustomEntropyFIPS`. *(Note: Go's certified module `GOFIPS140=certified` (`v1.0.0`) does not yet include `crypto/mldsa`, so default constructors (`CreateUser`, `CreateCurveKeys`, etc.) fail under that module and callers must explicitly select `AlgEd25519` via `CreatePairWithAlg`.)*
+- **Cross-Language Test Vectors**: Deterministic test vectors covering all algorithms, PEM encodings, canonical hash IDs, fixed two-party `xkv2`/`xkv1` decryption vectors, and invalid-input cases are published in [`testvectors/nkeys_pq_vectors.json`](./testvectors/nkeys_pq_vectors.json).
 
 ## Upgrading from `v0.4.x` (`v0.5.0` Breaking Changes)
 
 - **Go `1.27.0+`** is required.
 - **Default algorithms**: `CreateUser`, `CreateAccount`, `CreateServer`, `CreateCluster`, `CreateOperator`, and `CreatePair` now default to `AlgMLDSA44`; `CreateCurveKeys` and `CreatePair(PrefixByteCurve)` default to `AlgXWingMLDSA44`. Use `CreatePairWithAlg` for classical `AlgEd25519` or `AlgX25519`.
+- **No cross-version XKey interoperability**: `xkv2` (`AlgXWingMLDSA44`) and `xkv1` (`AlgX25519`) keys cannot seal to or open from each other. Services that need to communicate with existing `xkv1` peers must retain or explicitly create an `AlgX25519` curve key alongside `AlgXWingMLDSA44`.
+- **`SealWithRand` on `xkv2`**: Custom `io.Reader` sources are rejected for `AlgXWingMLDSA44` (`ErrCustomEntropyUnsupported`, or `ErrCustomEntropyFIPS` in strict FIPS mode).
 - **`KeyPair` interface**: Added `ID() (string, error)` and `Algorithm() Alg`.
 - **Explicit `Alg` in low-level encoding & seed functions**:
   - `Encode(prefix PrefixByte, alg Alg, src []byte) ([]byte, error)`
@@ -168,7 +170,7 @@ PEM/PKIX helpers support `AlgEd25519`, `AlgMLDSA44`, `AlgMLDSA65`, `AlgMLDSA87`,
   - `EncodeSeed(public PrefixByte, alg Alg, src []byte) ([]byte, error)`
   - `DecodeSeed(src []byte) (PrefixByte, Alg, []byte, error)`
   - `FromRawSeed(prefix PrefixByte, alg Alg, rawSeed []byte) (KeyPair, error)`
-- **Strict canonical Base32 decoding**: Non-canonical trailing pad bits, lowercase input, embedded whitespace/newlines, and trailing incomplete Base32 fragments are rejected.
+- **Strict canonical Base32 decoding**: Non-canonical trailing pad bits, lowercase input, embedded or trailing whitespace/newlines (including trailing `\n` from raw file reads in `FromSeed`/`FromPublicKey`), and trailing incomplete Base32 fragments are rejected. *(Legacy `xkv1` `Seal`/`Open` retains CR/LF stripping on `AlgX25519` peer public keys for backward compatibility, though `IsValidPublicCurveKey` and `FromPublicKey` require canonical input.)*
 
 ## License
 

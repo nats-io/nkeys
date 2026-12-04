@@ -92,12 +92,21 @@ func CreatePairWithAlgAndRand(prefix PrefixByte, alg Alg, rr io.Reader) (KeyPair
 	if err := checkValidAlgForPrefix(prefix, alg); err != nil {
 		return nil, err
 	}
+	if rr != nil && rr != rand.Reader && fips140.Enforced() {
+		return nil, ErrCustomEntropyFIPS
+	}
 	if prefix == PrefixByteCurve {
 		return createCurvePairWithAlgAndRand(alg, rr)
 	}
 
 	if alg == AlgEd25519 {
-		_, priv, err := ed25519.GenerateKey(rr)
+		edRand := rr
+		if edRand == rand.Reader {
+			// Pass nil so Go's internal secure random source is used directly,
+			// immune to replacements of the exported crypto/rand.Reader variable.
+			edRand = nil
+		}
+		_, priv, err := ed25519.GenerateKey(edRand)
 		if err != nil {
 			return nil, err
 		}
@@ -128,9 +137,6 @@ func CreatePairWithAlgAndRand(prefix PrefixByte, alg Alg, rr io.Reader) (KeyPair
 			return nil, err
 		}
 	} else {
-		if fips140.Enforced() {
-			return nil, ErrCustomEntropyFIPS
-		}
 		var rawSeed [seedLen]byte
 		defer clear(rawSeed[:])
 		if _, err := io.ReadFull(rr, rawSeed[:]); err != nil {
@@ -193,11 +199,9 @@ func (pair *kp) ensureLoaded() error {
 	return nil
 }
 
-// Wipe will randomize the contents of the seed key and invalidate the KeyPair.
+// Wipe clears owned secret buffers (best effort) and invalidates the KeyPair.
 func (pair *kp) Wipe() {
-	if len(pair.seed) > 0 {
-		io.ReadFull(rand.Reader, pair.seed)
-	}
+	clear(pair.seed)
 	clear(pair.edSK)
 	pair.seed = nil
 	pair.edSK = nil

@@ -14,6 +14,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -211,5 +212,72 @@ func TestNKGenCurveAlgorithms(t *testing.T) {
 				t.Fatalf("MatchPublicKeyToID: %v", err)
 			}
 		})
+	}
+}
+
+func TestNKCurveEdgeCasesAndEntropy(t *testing.T) {
+	bin := buildNK(t)
+	dir := t.TempDir()
+
+	// -gen curve -pem must fail fast with a clear message.
+	out, err := exec.Command(bin, "-gen", "curve", "-pem").CombinedOutput()
+	if err == nil {
+		t.Fatalf("expected -gen curve -pem to fail, got:\n%s", out)
+	}
+	if !strings.Contains(string(out), "-pem is not supported for xwing-ml-dsa-44") {
+		t.Fatalf("unexpected error for -gen curve -pem: %s", out)
+	}
+
+	// -gen x25519 -alg xwing-ml-dsa-44 must be rejected.
+	out, err = exec.Command(bin, "-gen", "x25519", "-alg", "xwing-ml-dsa-44").CombinedOutput()
+	if err == nil {
+		t.Fatalf("expected -gen x25519 -alg xwing-ml-dsa-44 to fail, got:\n%s", out)
+	}
+
+	// -gen curve -pre A must match XPQW after the 5-char header.
+	out, err = exec.Command(bin, "-gen", "curve", "-pre", "A").CombinedOutput()
+	if err != nil {
+		t.Fatalf("-gen curve -pre A failed: %v\n%s", err, out)
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) != 2 || !strings.HasPrefix(lines[1], "XPQW") || lines[1][5] != 'A' {
+		t.Fatalf("unexpected curve vanity output:\n%s", out)
+	}
+
+	// -gen x25519 -e <file> must actually use the supplied entropy file.
+	rawSeed := bytes.Repeat([]byte{0x42}, 32)
+	entFile := filepath.Join(dir, "ent.bin")
+	if err := os.WriteFile(entFile, rawSeed, 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err = exec.Command(bin, "-gen", "x25519", "-e", entFile, "-pubout").CombinedOutput()
+	if err != nil {
+		t.Fatalf("-gen x25519 -e failed: %v\n%s", err, out)
+	}
+	lines = strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 lines, got %d:\n%s", len(lines), out)
+	}
+	wantKP, err := nkeys.FromRawSeed(nkeys.PrefixByteCurve, nkeys.AlgX25519, rawSeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPub, _ := wantKP.PublicKey()
+	if lines[1] != wantPub {
+		t.Fatalf("-gen x25519 -e did not use entropy file: got %q, want %q", lines[1], wantPub)
+	}
+
+	// Vanity generation with an exhausted entropy file must surface the read error,
+	// not report max attempts exhausted.
+	shortEnt := filepath.Join(dir, "short.bin")
+	if err := os.WriteFile(shortEnt, []byte{1, 2, 3}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err = exec.Command(bin, "-gen", "user", "-pre", "A", "-e", shortEnt).CombinedOutput()
+	if err == nil {
+		t.Fatalf("expected vanity with short entropy file to fail, got:\n%s", out)
+	}
+	if strings.Contains(string(out), "Failed to generate prefix after") {
+		t.Fatalf("expected underlying entropy error, got misleading message:\n%s", out)
 	}
 }

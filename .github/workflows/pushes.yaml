@@ -82,6 +82,7 @@ jobs:
           go vet ./...
           misspell -error -locale US .
           misspell -error -locale US ./nk
+          misspell -error -locale US ./internal/fipsonly
           staticcheck ./...
           out="$(go list -m -retracted -f '{{if .Retracted}}{{.Path}} is retracted{{end}}' all)"
           if [ -n "$out" ]; then

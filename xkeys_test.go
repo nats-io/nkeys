@@ -15,10 +15,15 @@ package nkeys
 
 import (
 	"bytes"
+	"crypto/hpke"
+	"crypto/mldsa"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
+	"io"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"golang.org/x/crypto/curve25519"
@@ -229,6 +234,15 @@ func testCurveV1(t *testing.T, kp KeyPair) {
 	if private[0] != 'P' {
 		t.Fatalf("Expected a prefix of 'P' but got %v", private[0])
 	}
+	if got := Prefix(string(private)); got != PrefixBytePrivate {
+		t.Fatalf("Prefix(private) = %v, want %v", got, PrefixBytePrivate)
+	}
+	if got := Algorithm(string(private)); got != AlgX25519 {
+		t.Fatalf("Algorithm(x25519 private) = %v, want %v", got, AlgX25519)
+	}
+	if decAlg, decRaw, err := Decode(PrefixBytePrivate, private); err != nil || decAlg != AlgX25519 || len(decRaw) != curveKeyLen {
+		t.Fatalf("Decode(x25519 private) = (%v, len=%d, %v), want (%v, %d, nil)", decAlg, len(decRaw), err, AlgX25519, curveKeyLen)
+	}
 
 	// Seal
 	rkp, _ := CreatePairWithAlg(PrefixByteCurve, AlgX25519)
@@ -344,7 +358,7 @@ func TestCurveCrossAlgorithmRejected(t *testing.T) {
 	}
 }
 
-// Verify repaired xkv1 (crypto/ecdh + HSalsa20 + box.*AfterPrecomputation) is
+// Verify hardened xkv1 (crypto/ecdh validation + box.Precompute) is
 // bit-for-bit wire-compatible with golang.org/x/crypto/nacl/box.
 func TestCurveV1WireCompatibilityWithNaClBox(t *testing.T) {
 	senderSeed := bytes.Repeat([]byte{0x11}, curveKeyLen)
@@ -587,5 +601,251 @@ func BenchmarkXKeySealOpen(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+func TestCurveCreateWithRandDeterministicAndShort(t *testing.T) {
+	raw := bytes.Repeat([]byte{0x42}, curveKeyLen)
+	for _, alg := range []Alg{AlgX25519, AlgXWingMLDSA44} {
+		t.Run(alg.String(), func(t *testing.T) {
+			a, err := CreatePairWithAlgAndRand(PrefixByteCurve, alg, bytes.NewReader(raw))
+			if err != nil {
+				t.Fatalf("CreatePairWithAlgAndRand(%v): %v", alg, err)
+			}
+			b, err := FromRawSeed(PrefixByteCurve, alg, raw)
+			if err != nil {
+				t.Fatalf("FromRawSeed(%v): %v", alg, err)
+			}
+			pa, _ := a.PublicKey()
+			pb, _ := b.PublicKey()
+			if pa != pb {
+				t.Fatalf("%v: custom entropy reader was not used", alg)
+			}
+
+			// Short reader must fail and return a genuinely nil KeyPair interface.
+			kp, err := CreatePairWithAlgAndRand(PrefixByteCurve, alg, bytes.NewReader(raw[:10]))
+			if !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("%v short reader err = %v, want %v", alg, err, io.ErrUnexpectedEOF)
+			}
+			if kp != nil {
+				t.Fatalf("%v short reader returned non-nil KeyPair interface", alg)
+			}
+		})
+	}
+}
+
+// TestCurveV2SenderSignatureChecked constructs a valid HPKE+AEAD xkv2 envelope
+// (passing HPKE decapsulation and AES-256-GCM authentication) and mutates the
+// inner ML-DSA-44 signature to directly exercise sender signature verification.
+func TestCurveV2SenderSignatureChecked(t *testing.T) {
+	alice, err := CreateCurveKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := CreateCurveKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mallory, err := CreateCurveKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	alicePub, _ := alice.PublicKey()
+	bobPub, _ := bob.PublicKey()
+	bobKEMPub, _, bobDigest, err := decodeXWingPeerKey(bobPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliceCKP := alice.(*ckp)
+	malloryCKP := mallory.(*ckp)
+	pt := []byte("authenticated callout payload")
+
+	buildEnvelope := func(signer *mldsa.PrivateKey, signPayload []byte, ctx string) []byte {
+		info := buildXKV2Info(aliceCKP.selfDigest[:], bobDigest)
+		enc, senderCtx, err := hpke.NewSender(bobKEMPub, hpke.HKDFSHA256(), hpke.AES256GCM(), info)
+		if err != nil {
+			t.Fatal(err)
+		}
+		authBind, err := senderCtx.Export(xkv2AuthExpLabel, sha256.Size)
+		if err != nil {
+			t.Fatal(err)
+		}
+		msgHash := sha256.Sum256(signPayload)
+		var sigInput [sha256.Size * 2]byte
+		copy(sigInput[:sha256.Size], authBind)
+		copy(sigInput[sha256.Size:], msgHash[:])
+
+		var opts *mldsa.Options
+		if ctx != "" {
+			opts = &mldsa.Options{Context: ctx}
+		}
+		sig, err := signer.Sign(nil, sigInput[:], opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		aad := append([]byte(XKeyVersionV2), enc...)
+		inner := append(sig, pt...)
+		ct, err := senderCtx.Seal(aad, inner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return append(aad, ct...)
+	}
+
+	// Control: valid signature must open cleanly.
+	validCT := buildEnvelope(aliceCKP.mldsaSK, pt, xkv2MLDSAContext)
+	got, err := bob.Open(validCT, alicePub)
+	if err != nil || !bytes.Equal(got, pt) {
+		t.Fatalf("control envelope failed: got (%q, %v)", got, err)
+	}
+
+	// Forged signature by Mallory under Alice's HPKE info must fail with nil plaintext.
+	forgedCT := buildEnvelope(malloryCKP.mldsaSK, pt, xkv2MLDSAContext)
+	if out, err := bob.Open(forgedCT, alicePub); out != nil || !errors.Is(err, ErrCouldNotDecrypt) {
+		t.Fatalf("wrong-sender-key: got (%v, %v), want (nil, %v)", out, err, ErrCouldNotDecrypt)
+	}
+
+	// Alice's key with empty/wrong FIPS 204 context must fail.
+	wrongCtxCT := buildEnvelope(aliceCKP.mldsaSK, pt, "")
+	if out, err := bob.Open(wrongCtxCT, alicePub); out != nil || !errors.Is(err, ErrCouldNotDecrypt) {
+		t.Fatalf("wrong-context: got (%v, %v), want (nil, %v)", out, err, ErrCouldNotDecrypt)
+	}
+
+	// Alice's key signing a different msgHash must fail.
+	wrongHashCT := buildEnvelope(aliceCKP.mldsaSK, []byte("different payload"), xkv2MLDSAContext)
+	if out, err := bob.Open(wrongHashCT, alicePub); out != nil || !errors.Is(err, ErrCouldNotDecrypt) {
+		t.Fatalf("wrong-msg-hash: got (%v, %v), want (nil, %v)", out, err, ErrCouldNotDecrypt)
+	}
+}
+
+func TestCurveConcurrentSealOpen(t *testing.T) {
+	for _, alg := range []Alg{AlgXWingMLDSA44, AlgX25519} {
+		t.Run(alg.String(), func(t *testing.T) {
+			sender, err := CreatePairWithAlg(PrefixByteCurve, alg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			recip, err := CreatePairWithAlg(PrefixByteCurve, alg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			senderPub, _ := sender.PublicKey()
+			recipPub, _ := recip.PublicKey()
+
+			var wg sync.WaitGroup
+			for g := 0; g < 8; g++ {
+				wg.Add(1)
+				go func(id int) {
+					defer wg.Done()
+					msg := []byte("concurrent xkey payload")
+					for i := 0; i < 10; i++ {
+						ct, err := sender.Seal(msg, recipPub)
+						if err != nil {
+							t.Errorf("goroutine %d Seal: %v", id, err)
+							return
+						}
+						pt, err := recip.Open(ct, senderPub)
+						if err != nil || !bytes.Equal(pt, msg) {
+							t.Errorf("goroutine %d Open: (%q, %v)", id, pt, err)
+							return
+						}
+					}
+				}(g)
+			}
+			wg.Wait()
+		})
+	}
+}
+
+func TestCurveWipeAllMethods(t *testing.T) {
+	for _, alg := range []Alg{AlgXWingMLDSA44, AlgX25519} {
+		t.Run(alg.String(), func(t *testing.T) {
+			kp, err := CreatePairWithAlg(PrefixByteCurve, alg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			peer, err := CreatePairWithAlg(PrefixByteCurve, alg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			peerPub, _ := peer.PublicKey()
+			kpPub, _ := kp.PublicKey()
+			ct, err := peer.Seal([]byte("before wipe"), kpPub)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			kp.Wipe()
+
+			if got := kp.Algorithm(); got != AlgUnknown {
+				t.Fatalf("Algorithm() after Wipe = %v, want %v", got, AlgUnknown)
+			}
+			if _, err := kp.Seed(); !errors.Is(err, ErrInvalidCurveKey) {
+				t.Fatalf("Seed() after Wipe = %v, want %v", err, ErrInvalidCurveKey)
+			}
+			if _, err := kp.PublicKey(); !errors.Is(err, ErrInvalidCurveKey) {
+				t.Fatalf("PublicKey() after Wipe = %v, want %v", err, ErrInvalidCurveKey)
+			}
+			if _, err := kp.ID(); !errors.Is(err, ErrInvalidCurveKey) {
+				t.Fatalf("ID() after Wipe = %v, want %v", err, ErrInvalidCurveKey)
+			}
+			if _, err := kp.PrivateKey(); !errors.Is(err, ErrInvalidCurveKey) {
+				t.Fatalf("PrivateKey() after Wipe = %v, want %v", err, ErrInvalidCurveKey)
+			}
+			if _, err := kp.Seal([]byte("x"), peerPub); !errors.Is(err, ErrInvalidCurveKey) {
+				t.Fatalf("Seal() after Wipe = %v, want %v", err, ErrInvalidCurveKey)
+			}
+			if _, err := kp.SealWithRand([]byte("x"), peerPub, nil); !errors.Is(err, ErrInvalidCurveKey) {
+				t.Fatalf("SealWithRand() after Wipe = %v, want %v", err, ErrInvalidCurveKey)
+			}
+			if _, err := kp.Open(ct, peerPub); !errors.Is(err, ErrInvalidCurveKey) {
+				t.Fatalf("Open() after Wipe = %v, want %v", err, ErrInvalidCurveKey)
+			}
+		})
+	}
+}
+
+func TestCurveXPQWMalformedPublicKeys(t *testing.T) {
+	kp, err := CreateCurveKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, _ := kp.PublicKey()
+	_, rawPub, err := Decode(PrefixByteCurve, []byte(pub))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-canonical ML-KEM-768 encapsulation key coefficients (all 0xFF in KEM half).
+	badKEM := append([]byte(nil), rawPub...)
+	for i := 0; i < 1184; i++ {
+		badKEM[i] = 0xFF
+	}
+	badKEMStr, err := Encode(PrefixByteCurve, AlgXWingMLDSA44, badKEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if IsValidPublicCurveKey(string(badKEMStr)) {
+		t.Fatal("expected bad ML-KEM-768 XPQW key to fail IsValidPublicCurveKey")
+	}
+	if _, err := FromPublicKey(string(badKEMStr)); !errors.Is(err, ErrInvalidPublicKey) {
+		t.Fatalf("FromPublicKey(badKEM) = %v, want %v", err, ErrInvalidPublicKey)
+	}
+	if _, err := kp.Seal([]byte("hi"), string(badKEMStr)); !errors.Is(err, ErrInvalidRecipient) {
+		t.Fatalf("Seal(badKEM) = %v, want %v", err, ErrInvalidRecipient)
+	}
+
+	// Wrong composite length (too short / too long).
+	for _, raw := range [][]byte{rawPub[:len(rawPub)-1], append(append([]byte(nil), rawPub...), 0)} {
+		enc, err := Encode(PrefixByteCurve, AlgXWingMLDSA44, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if IsValidPublicCurveKey(string(enc)) {
+			t.Fatalf("expected length %d XPQW key to fail IsValidPublicCurveKey", len(raw))
+		}
+		if _, err := FromPublicKey(string(enc)); !errors.Is(err, ErrInvalidPublicKey) {
+			t.Fatalf("FromPublicKey(len=%d) = %v, want %v", len(raw), err, ErrInvalidPublicKey)
+		}
 	}
 }

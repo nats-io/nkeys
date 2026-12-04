@@ -13,12 +13,13 @@
 
 //go:debug fips140=only
 
-// Package fipsonly runs nkeys Ed25519 and ML-DSA operations in FIPS 140-3 only mode.
+// Package fipsonly runs nkeys Ed25519, ML-DSA, and post-quantum XKey (xkv2)
+// operations in FIPS 140-3 only mode.
 //
 // The //go:debug directive above sets GODEBUG=fips140=only for this package's
 // test binary alone. The tests live in their own package because the directive
-// applies to the whole test binary, and curve (xkey) operations are not FIPS
-// 140-3 approved, so they cannot run in this mode.
+// applies to the whole test binary, and legacy classical X25519 (xkv1) curve
+// operations fail in strict FIPS 140-3 mode.
 //
 // Build with GOFIPS140 (for example GOFIPS140=certified) to run these tests
 // against a frozen Go Cryptographic Module instead of the toolchain's own.
@@ -47,9 +48,16 @@ var signingPrefixes = []nkeys.PrefixByte{
 	nkeys.PrefixByteCluster,
 }
 
-func mldsaAvailableInModule() bool {
+func mldsaAvailableInModule(t *testing.T) bool {
+	t.Helper()
 	_, err := mldsa.GenerateKey(mldsa.MLDSA44())
-	return err == nil
+	if err != nil {
+		if strings.HasPrefix(fips140.Version(), "v1.0.") {
+			return false
+		}
+		t.Fatalf("unexpected ML-DSA unavailability in FIPS module %s: %v", fips140.Version(), err)
+	}
+	return true
 }
 
 func TestFIPSModeEnabled(t *testing.T) {
@@ -61,8 +69,8 @@ func TestFIPSModeEnabled(t *testing.T) {
 	}
 	if strings.HasPrefix(fips140.Version(), "v1.0.") {
 		// Pin expected unavailability in frozen FIPS 140-3 module v1.0.x.
-		if _, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44); err == nil {
-			t.Fatalf("expected ML-DSA-44 to be unavailable in module %s", fips140.Version())
+		if kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44); err == nil || kp != nil {
+			t.Fatalf("expected (nil, err) for ML-DSA-44 in module %s, got (%v, %v)", fips140.Version(), kp, err)
 		}
 	}
 }
@@ -108,7 +116,7 @@ func TestKnownAnswer(t *testing.T) {
 func TestKeyPairLifecycle(t *testing.T) {
 	msg := []byte("nkeys in fips140=only mode")
 	algs := []nkeys.Alg{nkeys.AlgEd25519}
-	if mldsaAvailableInModule() {
+	if mldsaAvailableInModule(t) {
 		algs = append(algs, nkeys.AlgMLDSA44, nkeys.AlgMLDSA65, nkeys.AlgMLDSA87)
 	}
 	for _, alg := range algs {
@@ -196,7 +204,7 @@ func TestCreatePairWithApprovedRandom(t *testing.T) {
 		{"rand.Reader", rand.Reader},
 	}
 	algs := []nkeys.Alg{nkeys.AlgEd25519}
-	if mldsaAvailableInModule() {
+	if mldsaAvailableInModule(t) {
 		algs = append(algs, nkeys.AlgMLDSA44)
 	}
 	for _, alg := range algs {
@@ -227,7 +235,7 @@ func TestCreatePairWithApprovedRandom(t *testing.T) {
 func TestPEMInteropFIPS(t *testing.T) {
 	msg := []byte("fips pem interop")
 	algs := []nkeys.Alg{nkeys.AlgEd25519}
-	if mldsaAvailableInModule() {
+	if mldsaAvailableInModule(t) {
 		algs = append(algs, nkeys.AlgMLDSA44, nkeys.AlgMLDSA65, nkeys.AlgMLDSA87)
 	}
 	for _, alg := range algs {
@@ -264,18 +272,18 @@ func TestPEMInteropFIPS(t *testing.T) {
 }
 
 func TestXKeysFIPSMode(t *testing.T) {
-	// Standalone X25519 must fail cleanly (no panic) in fips140=only mode.
-	if _, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteCurve, nkeys.AlgX25519); err == nil {
-		t.Fatal("expected AlgX25519 key generation to fail in fips140=only mode")
+	// Standalone X25519 must fail cleanly with a genuinely nil KeyPair in fips140=only mode.
+	if kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteCurve, nkeys.AlgX25519); err == nil || kp != nil {
+		t.Fatalf("expected (nil, err) for AlgX25519 keygen in fips140=only, got (%v, %v)", kp, err)
 	}
-	if _, err := nkeys.FromRawSeed(nkeys.PrefixByteCurve, nkeys.AlgX25519, make([]byte, 32)); err == nil {
-		t.Fatal("expected AlgX25519 FromRawSeed to fail in fips140=only mode")
+	if kp, err := nkeys.FromRawSeed(nkeys.PrefixByteCurve, nkeys.AlgX25519, make([]byte, 32)); err == nil || kp != nil {
+		t.Fatalf("expected (nil, err) for AlgX25519 FromRawSeed in fips140=only, got (%v, %v)", kp, err)
 	}
 
 	// PQ XKeys (AlgXWingMLDSA44) require ML-DSA in the active FIPS module.
-	if !mldsaAvailableInModule() {
-		if _, err := nkeys.CreateCurveKeys(); err == nil {
-			t.Fatal("expected CreateCurveKeys to fail when ML-DSA is unavailable in module")
+	if !mldsaAvailableInModule(t) {
+		if kp, err := nkeys.CreateCurveKeys(); err == nil || kp != nil {
+			t.Fatalf("expected (nil, err) for CreateCurveKeys when ML-DSA unavailable, got (%v, %v)", kp, err)
 		}
 		return
 	}
@@ -308,9 +316,41 @@ func TestXKeysFIPSMode(t *testing.T) {
 	if _, err := sender.SealWithRand(msg, recipPub, bytes.NewReader(make([]byte, 32))); !errors.Is(err, nkeys.ErrCustomEntropyFIPS) {
 		t.Fatalf("SealWithRand(custom) in fips140=only: err = %v, want %v", err, nkeys.ErrCustomEntropyFIPS)
 	}
-	if _, err := nkeys.CreateCurveKeysWithRand(bytes.NewReader(make([]byte, 32))); !errors.Is(err, nkeys.ErrCustomEntropyFIPS) {
-		t.Fatalf("CreateCurveKeysWithRand(custom) in fips140=only: err = %v, want %v", err, nkeys.ErrCustomEntropyFIPS)
+	if kp, err := nkeys.CreateCurveKeysWithRand(bytes.NewReader(make([]byte, 32))); !errors.Is(err, nkeys.ErrCustomEntropyFIPS) || kp != nil {
+		t.Fatalf("CreateCurveKeysWithRand(custom) in fips140=only: got (%v, %v), want (nil, %v)", kp, err, nkeys.ErrCustomEntropyFIPS)
 	}
+
+	// Replacing global crypto/rand.Reader must not hijack strict-FIPS default key generation.
+	origReader := rand.Reader
+	rand.Reader = zeroReader{}
+	defer func() { rand.Reader = origReader }()
+
+	zeroCurve, err := nkeys.FromRawSeed(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44, make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	zeroCurvePub, _ := zeroCurve.PublicKey()
+
+	k1, err := nkeys.CreateCurveKeys()
+	if err != nil {
+		t.Fatalf("CreateCurveKeys with replaced rand.Reader: %v", err)
+	}
+	k2, err := nkeys.CreateCurveKeys()
+	if err != nil {
+		t.Fatalf("CreateCurveKeys #2 with replaced rand.Reader: %v", err)
+	}
+	p1, _ := k1.PublicKey()
+	p2, _ := k2.PublicKey()
+	if p1 == zeroCurvePub || p2 == zeroCurvePub || p1 == p2 {
+		t.Fatal("CreateCurveKeys in fips140=only trusted replaced global crypto/rand.Reader")
+	}
+}
+
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
 }
 
 func mustDecodeHex(t *testing.T, s string) []byte {

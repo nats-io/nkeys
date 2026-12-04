@@ -27,7 +27,7 @@ type KeyPair interface {
 	Seed() ([]byte, error)
 	PublicKey() (string, error)
 	// ID returns the canonical short identifier for this key pair.
-	// For Ed25519/X25519 keys this equals PublicKey(); for ML-DSA keys it is the hashed ID.
+	// For Ed25519/X25519 keys this equals PublicKey(); for post-quantum keys it is the hashed ID.
 	ID() (string, error)
 	// Algorithm returns the cryptographic algorithm of this key pair.
 	Algorithm() Alg
@@ -36,10 +36,14 @@ type KeyPair interface {
 	Sign(input []byte) ([]byte, error)
 	// Verify is only supported on Non CurveKeyPairs
 	Verify(input []byte, sig []byte) error
+	// Wipe clears owned secret buffers (best effort; expanded standard-library keys are
+	// released for GC) and invalidates the KeyPair. Callers must finish all other operations
+	// on this KeyPair before calling Wipe.
 	Wipe()
 	// Seal is only supported on CurveKeyPair
 	Seal(input []byte, recipient string) ([]byte, error)
-	// SealWithRand is only supported on CurveKeyPair
+	// SealWithRand is only supported on CurveKeyPair.
+	// Custom entropy readers are not supported for AlgXWingMLDSA44 (xkv2).
 	SealWithRand(input []byte, recipient string, rr io.Reader) ([]byte, error)
 	// Open is only supported on CurveKey
 	Open(input []byte, sender string) ([]byte, error)
@@ -73,14 +77,14 @@ func CreateOperator() (KeyPair, error) {
 // FromPublicKey will create a KeyPair capable of verifying signatures from a full encoded public key.
 // Passing a post-quantum hash ID returns ErrKeyIDNotPublicKey.
 func FromPublicKey(public string) (KeyPair, error) {
-	prefix, alg, key, mldsaPub, err := decodePublicKey(public)
+	prefix, alg, key, mldsaPub, _, err := decodePublicKey(public)
 	if err != nil {
 		return nil, err
 	}
 	return &pub{pre: prefix, alg: alg, pub: key, mldsaPub: mldsaPub}, nil
 }
 
-// FromSeed will create a KeyPair capable of signing and verifying signatures.
+// FromSeed will create a KeyPair from an encoded signing or curve seed.
 func FromSeed(seed []byte) (KeyPair, error) {
 	prefix, alg, raw, err := DecodeSeed(seed)
 	if err != nil {
@@ -92,7 +96,11 @@ func FromSeed(seed []byte) (KeyPair, error) {
 		return FromCurveSeed(seed)
 	}
 	cp := append([]byte(nil), seed...)
-	return newKP(prefix, alg, raw, cp)
+	pair, err := newKP(prefix, alg, raw, cp)
+	if err != nil {
+		return nil, err
+	}
+	return pair, nil
 }
 
 // FromRawSeed will create a KeyPair from the raw 32-byte seed for a given role prefix and algorithm.
@@ -105,5 +113,9 @@ func FromRawSeed(prefix PrefixByte, alg Alg, rawSeed []byte) (KeyPair, error) {
 		defer clear(seed)
 		return FromCurveSeed(seed)
 	}
-	return newKP(prefix, alg, rawSeed, seed)
+	pair, err := newKP(prefix, alg, rawSeed, seed)
+	if err != nil {
+		return nil, err
+	}
+	return pair, nil
 }

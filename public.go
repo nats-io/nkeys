@@ -16,7 +16,6 @@ package nkeys
 import (
 	"crypto/ed25519"
 	"crypto/mldsa"
-	"crypto/rand"
 	"io"
 )
 
@@ -99,12 +98,12 @@ func (p *pub) Verify(input []byte, sig []byte) error {
 	return ErrInvalidAlgorithm
 }
 
-// Wipe will randomize the public key and erase the prefix and algorithm.
+// Wipe clears the public key buffer and invalidates the KeyPair.
 func (p *pub) Wipe() {
 	p.pre = '0'
 	p.alg = AlgUnknown
 	p.mldsaPub = nil
-	io.ReadFull(rand.Reader, p.pub)
+	clear(p.pub)
 }
 
 func (p *pub) Seal(input []byte, recipient string) ([]byte, error) {

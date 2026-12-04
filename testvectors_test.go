@@ -33,7 +33,31 @@ type testVectorFile struct {
 	Version     string        `json:"version"`
 	Description string        `json:"description"`
 	Vectors     []keyVector   `json:"vectors"`
+	XKeyVectors []xkeyVector  `json:"xkey_vectors"`
 	Invalid     []invalidCase `json:"invalid"`
+}
+
+type xkeyVector struct {
+	Name                string `json:"name"`
+	Version             string `json:"version"`
+	Alg                 string `json:"alg"`
+	Suite               string `json:"suite"`
+	HKDFSalt            string `json:"hkdf_salt,omitempty"`
+	HKDFInfoKEM         string `json:"hkdf_info_kem,omitempty"`
+	HKDFInfoSig         string `json:"hkdf_info_sig,omitempty"`
+	HPKEInfoLabel       string `json:"hpke_info_label,omitempty"`
+	HPKEInfoLayout      string `json:"hpke_info_layout,omitempty"`
+	ExportLabel         string `json:"export_label,omitempty"`
+	MLDSAContext        string `json:"mldsa_context,omitempty"`
+	AADLayout           string `json:"aad_layout,omitempty"`
+	SenderRawSeedHex    string `json:"sender_raw_seed_hex"`
+	SenderPublicKey     string `json:"sender_public_key"`
+	SenderID            string `json:"sender_id"`
+	RecipientRawSeedHex string `json:"recipient_raw_seed_hex"`
+	RecipientPublicKey  string `json:"recipient_public_key"`
+	RecipientID         string `json:"recipient_id"`
+	PlaintextHex        string `json:"plaintext_hex"`
+	CiphertextHex       string `json:"ciphertext_hex"`
 }
 
 type keyVector struct {
@@ -65,7 +89,7 @@ type invalidCase struct {
 	Comment     string `json:"comment"`
 }
 
-func buildTestVectors(t *testing.T) testVectorFile {
+func buildTestVectors(t *testing.T, existingXKeyCTs map[string]string) testVectorFile {
 	t.Helper()
 
 	msg := []byte("NATS post-quantum nkeys test vector")
@@ -194,9 +218,14 @@ func buildTestVectors(t *testing.T) testVectorFile {
 			idHdrLen = 3
 		}
 
+		role := s.prefix.String()
+		if s.prefix == PrefixByteCurve {
+			role = "curve"
+		}
+
 		v := keyVector{
 			Name:          s.name,
-			Role:          s.prefix.String(),
+			Role:          role,
 			PrefixByte:    byte(s.prefix),
 			Alg:           s.alg.String(),
 			AlgCode:       byte(s.alg),
@@ -250,7 +279,7 @@ func buildTestVectors(t *testing.T) testVectorFile {
 	badCRCBytes := []byte(firstPQID)
 	badCRCBytes[len(badCRCBytes)-2] = b32Alphabet[(strings.IndexByte(b32Alphabet, badCRCBytes[len(badCRCBytes)-2])+1)%32]
 
-	// Non-zero trailing Base32 pad bit on 60-char ML-DSA-44 ID (2 unused trailing bits).
+	// Non-zero trailing Base32 pad bit on 60-char ML-DSA-44 ID (4 unused trailing bits).
 	nonCanonIDBytes := []byte(firstPQID)
 	nonCanonIDBytes[len(nonCanonIDBytes)-1] = b32Alphabet[strings.IndexByte(b32Alphabet, nonCanonIDBytes[len(nonCanonIDBytes)-1])^1]
 
@@ -353,6 +382,95 @@ func buildTestVectors(t *testing.T) testVectorFile {
 		},
 	}
 
+	// Fixed two-party XKey decrypt vectors (distinct sender and recipient keys).
+	xkeyPT := []byte("NATS two-party XKey decryption test vector")
+	xkeyPTHex := hex.EncodeToString(xkeyPT)
+
+	buildXKeyVec := func(name, version string, alg Alg, suite, senderSeedHex, recipSeedHex string, v2Meta bool) xkeyVector {
+		sSeed, err := hex.DecodeString(senderSeedHex)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rSeed, err := hex.DecodeString(recipSeedHex)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sKP, err := FromRawSeed(PrefixByteCurve, alg, sSeed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rKP, err := FromRawSeed(PrefixByteCurve, alg, rSeed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sPub, _ := sKP.PublicKey()
+		sID, _ := sKP.ID()
+		rPub, _ := rKP.PublicKey()
+		rID, _ := rKP.ID()
+
+		ctHex := existingXKeyCTs[name]
+		if ctHex == "" {
+			var ct []byte
+			if alg == AlgX25519 {
+				fixedNonce := bytes.Repeat([]byte{0x5a}, curveNonceLen)
+				ct, err = sKP.SealWithRand(xkeyPT, rPub, bytes.NewReader(fixedNonce))
+			} else {
+				ct, err = sKP.Seal(xkeyPT, rPub)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctHex = hex.EncodeToString(ct)
+		}
+
+		xv := xkeyVector{
+			Name:                name,
+			Version:             version,
+			Alg:                 alg.String(),
+			Suite:               suite,
+			SenderRawSeedHex:    senderSeedHex,
+			SenderPublicKey:     sPub,
+			SenderID:            sID,
+			RecipientRawSeedHex: recipSeedHex,
+			RecipientPublicKey:  rPub,
+			RecipientID:         rID,
+			PlaintextHex:        xkeyPTHex,
+			CiphertextHex:       ctHex,
+		}
+		if v2Meta {
+			xv.HKDFSalt = xwingSeedSalt
+			xv.HKDFInfoKEM = xwingSeedInfoKEM
+			xv.HKDFInfoSig = xwingSeedInfoSig
+			xv.HPKEInfoLabel = xkv2HPKEInfoLabel
+			xv.HPKEInfoLayout = "hpke_info_label || sender_id_digest_32B || recipient_id_digest_32B"
+			xv.ExportLabel = xkv2AuthExpLabel
+			xv.MLDSAContext = xkv2MLDSAContext
+			xv.AADLayout = `"xkv2" || enc_1120B`
+		}
+		return xv
+	}
+
+	vf.XKeyVectors = []xkeyVector{
+		buildXKeyVec(
+			"xkv2-two-party-decrypt",
+			XKeyVersionV2,
+			AlgXWingMLDSA44,
+			"HPKE(MLKEM768-X25519, HKDF-SHA256, AES-256-GCM) + ML-DSA-44",
+			"808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+			"909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+			true,
+		),
+		buildXKeyVec(
+			"xkv1-two-party-decrypt",
+			XKeyVersionV1,
+			AlgX25519,
+			"NaCl-box(X25519, HSalsa20, XSalsa20-Poly1305)",
+			"77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+			"5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb",
+			false,
+		),
+	}
+
 	return vf
 }
 
@@ -360,7 +478,18 @@ func TestCrossLanguageVectors(t *testing.T) {
 	vecPath := filepath.Join("testvectors", "nkeys_pq_vectors.json")
 
 	if *updateVectors {
-		vf := buildTestVectors(t)
+		existingXKeyCTs := make(map[string]string)
+		if prevData, err := os.ReadFile(vecPath); err == nil {
+			var prev testVectorFile
+			if json.Unmarshal(prevData, &prev) == nil {
+				for _, xv := range prev.XKeyVectors {
+					if xv.CiphertextHex != "" {
+						existingXKeyCTs[xv.Name] = xv.CiphertextHex
+					}
+				}
+			}
+		}
+		vf := buildTestVectors(t, existingXKeyCTs)
 		data, err := json.MarshalIndent(vf, "", "  ")
 		if err != nil {
 			t.Fatal(err)
@@ -439,6 +568,15 @@ func TestCrossLanguageVectors(t *testing.T) {
 			}
 			if got := Algorithm(v.ID); got != alg {
 				t.Fatalf("Algorithm(id) = %v, want %v", got, alg)
+			}
+			if got := Prefix(v.PrivateKey); got != PrefixBytePrivate {
+				t.Fatalf("Prefix(priv) = %v, want %v", got, PrefixBytePrivate)
+			}
+			if got := Algorithm(v.PrivateKey); got != alg {
+				t.Fatalf("Algorithm(priv) = %v, want %v", got, alg)
+			}
+			if decAlg, _, err := Decode(PrefixBytePrivate, []byte(v.PrivateKey)); err != nil || decAlg != alg {
+				t.Fatalf("Decode(PrefixBytePrivate) = (%v, %v), want (%v, nil)", decAlg, err, alg)
 			}
 
 			// Verify IDFromPublicKey and MatchPublicKeyToID.
@@ -532,6 +670,68 @@ func TestCrossLanguageVectors(t *testing.T) {
 						t.Fatalf("ML-DSA deterministic signature mismatch: %v", err)
 					}
 				}
+			}
+		})
+	}
+
+	if len(vf.XKeyVectors) < 2 {
+		t.Fatalf("expected at least 2 xkey_vectors, got %d", len(vf.XKeyVectors))
+	}
+	for _, xv := range vf.XKeyVectors {
+		t.Run("xkey/"+xv.Name, func(t *testing.T) {
+			var alg Alg
+			switch xv.Alg {
+			case AlgXWingMLDSA44.String():
+				alg = AlgXWingMLDSA44
+			case AlgX25519.String():
+				alg = AlgX25519
+			default:
+				t.Fatalf("unexpected xkey vector alg %q", xv.Alg)
+			}
+			sSeed, err := hex.DecodeString(xv.SenderRawSeedHex)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rSeed, err := hex.DecodeString(xv.RecipientRawSeedHex)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantPT, err := hex.DecodeString(xv.PlaintextHex)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ct, err := hex.DecodeString(xv.CiphertextHex)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			sKP, err := FromRawSeed(PrefixByteCurve, alg, sSeed)
+			if err != nil {
+				t.Fatalf("sender FromRawSeed: %v", err)
+			}
+			rKP, err := FromRawSeed(PrefixByteCurve, alg, rSeed)
+			if err != nil {
+				t.Fatalf("recipient FromRawSeed: %v", err)
+			}
+			if pub, _ := sKP.PublicKey(); pub != xv.SenderPublicKey {
+				t.Fatalf("sender public key mismatch")
+			}
+			if id, _ := sKP.ID(); id != xv.SenderID {
+				t.Fatalf("sender ID = %q, want %q", id, xv.SenderID)
+			}
+			if pub, _ := rKP.PublicKey(); pub != xv.RecipientPublicKey {
+				t.Fatalf("recipient public key mismatch")
+			}
+			if id, _ := rKP.ID(); id != xv.RecipientID {
+				t.Fatalf("recipient ID = %q, want %q", id, xv.RecipientID)
+			}
+			gotPT, err := rKP.Open(ct, xv.SenderPublicKey)
+			if err != nil || !bytes.Equal(gotPT, wantPT) {
+				t.Fatalf("Open fixed vector ciphertext = (%q, %v), want (%q, nil)", gotPT, err, wantPT)
+			}
+			// Opening with recipient's own key as sender must fail (pins sender/recipient digest order).
+			if _, err := rKP.Open(ct, xv.RecipientPublicKey); !errors.Is(err, ErrCouldNotDecrypt) {
+				t.Fatalf("Open with swapped sender = %v, want %v", err, ErrCouldNotDecrypt)
 			}
 		})
 	}

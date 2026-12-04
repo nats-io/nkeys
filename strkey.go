@@ -49,7 +49,7 @@ const (
 	// PrefixByteUser is the version byte used for encoded NATS Users
 	PrefixByteUser PrefixByte = 20 << 3 // Base32-encodes to 'U...'
 
-	// PrefixByteCurve is the version byte used for encoded CurveKeys (X25519)
+	// PrefixByteCurve is the version byte used for encoded CurveKeys (X-Wing + ML-DSA-44 and X25519)
 	PrefixByteCurve PrefixByte = 23 << 3 // Base32-encodes to 'X...'
 
 	// PrefixByteUnknown is for unknown prefixes.
@@ -253,7 +253,7 @@ func decodeHeader(raw []byte) (PrefixByte, Alg, bool, []byte, error) {
 	low3 := raw[0] & 0x07
 	if low3 == 0 {
 		alg := AlgEd25519
-		if pre == PrefixByteCurve {
+		if pre == PrefixByteCurve || (pre == PrefixBytePrivate && len(raw[1:]) == curveKeyLen) {
 			alg = AlgX25519
 		}
 		if err := checkValidAlgForPrefix(pre, alg); err != nil {
@@ -348,7 +348,7 @@ func Encode(prefix PrefixByte, alg Alg, src []byte) ([]byte, error) {
 // EncodeSeed encodes a raw 32-byte seed with the seed prefix, public role prefix, algorithm header,
 // and crc16, then base32 encodes. `src` must be 32 bytes long.
 //   - Classical (Ed25519 / X25519): 2-byte header -> 58 chars (S<Role>A...)
-//   - Post-Quantum (ML-DSA-44/65/87): 4-byte header -> 61 chars (S<Role>PQ<Param>...)
+//   - Post-Quantum (ML-DSA-44/65/87, X-Wing+ML-DSA-44): 4-byte header -> 61 chars (S<Role>PQ<Param>...)
 func EncodeSeed(public PrefixByte, alg Alg, src []byte) ([]byte, error) {
 	if err := checkValidPublicPrefixByte(public); err != nil {
 		return nil, err
@@ -394,11 +394,13 @@ func decode(src []byte) ([]byte, error) {
 	raw := make([]byte, b32Enc.DecodedLen(len(src)))
 	n, err := b32Enc.Decode(raw, src)
 	if err != nil {
+		clear(raw)
 		return nil, err
 	}
 	raw = raw[:n]
 
 	if n < 4 {
+		clear(raw)
 		return nil, ErrInvalidEncoding
 	}
 
@@ -409,6 +411,7 @@ func decode(src []byte) ([]byte, error) {
 		return nil, ErrInvalidEncoding
 	}
 	reenc := make([]byte, len(src))
+	defer clear(reenc)
 	b32Enc.Encode(reenc, raw)
 	if !bytes.Equal(reenc, src) {
 		clear(raw)
@@ -427,6 +430,8 @@ func decode(src []byte) ([]byte, error) {
 // Decode decodes the canonical base32 string, checks crc16, enforces the expected role prefix,
 // and returns the algorithm and raw payload.
 // For PrefixByteSeed, Decode returns the seed's algorithm and 32-byte raw seed (equivalent to DecodeSeed).
+// Note: Decode does not distinguish full post-quantum public keys from post-quantum hash IDs;
+// use FromPublicKey, IsValidPublic*Key, or IsValid*ID when enforcing that distinction.
 func Decode(expectedPrefix PrefixByte, src []byte) (Alg, []byte, error) {
 	if err := checkValidPrefixByte(expectedPrefix); err != nil {
 		return AlgUnknown, nil, err
@@ -574,7 +579,7 @@ func Algorithm(src string) Alg {
 // IsValidPublicKey will decode and verify that the string is a valid encoded full public key.
 // It returns false for post-quantum hash IDs.
 func IsValidPublicKey(src string) bool {
-	_, _, _, _, err := decodePublicKey(src)
+	_, _, _, _, _, err := decodePublicKey(src)
 	return err == nil
 }
 
@@ -601,58 +606,59 @@ func isSmallOrderEd25519Key(key []byte) bool {
 	return false
 }
 
-func decodePublicKey(public string) (PrefixByte, Alg, []byte, *mldsa.PublicKey, error) {
+func decodePublicKey(public string) (PrefixByte, Alg, []byte, *mldsa.PublicKey, hpke.PublicKey, error) {
 	raw, err := decode([]byte(public))
 	if err != nil {
-		return PrefixByteUnknown, AlgUnknown, nil, nil, err
+		return PrefixByteUnknown, AlgUnknown, nil, nil, nil, err
 	}
 	pre, alg, isID, key, err := decodeHeader(raw)
 	if err != nil {
-		return PrefixByteUnknown, AlgUnknown, nil, nil, ErrInvalidPublicKey
+		return PrefixByteUnknown, AlgUnknown, nil, nil, nil, ErrInvalidPublicKey
 	}
 	if err := checkValidPublicPrefixByte(pre); err != nil {
-		return PrefixByteUnknown, AlgUnknown, nil, nil, ErrInvalidPublicKey
+		return PrefixByteUnknown, AlgUnknown, nil, nil, nil, ErrInvalidPublicKey
 	}
 
 	if alg == AlgEd25519 || alg == AlgX25519 {
 		if len(key) != ed25519.PublicKeySize {
-			return PrefixByteUnknown, AlgUnknown, nil, nil, ErrInvalidPublicKey
+			return PrefixByteUnknown, AlgUnknown, nil, nil, nil, ErrInvalidPublicKey
 		}
 		if alg == AlgEd25519 && isSmallOrderEd25519Key(key) {
-			return PrefixByteUnknown, AlgUnknown, nil, nil, ErrInvalidPublicKey
+			return PrefixByteUnknown, AlgUnknown, nil, nil, nil, ErrInvalidPublicKey
 		}
-		return pre, alg, key, nil, nil
+		return pre, alg, key, nil, nil, nil
 	}
 
 	// Post-quantum keys: explicit isID bit distinguishes hash IDs from full public keys.
 	if isID {
-		return PrefixByteUnknown, AlgUnknown, nil, nil, ErrKeyIDNotPublicKey
+		return PrefixByteUnknown, AlgUnknown, nil, nil, nil, ErrKeyIDNotPublicKey
 	}
 	if alg == AlgXWingMLDSA44 {
 		if len(key) != xwingMLDSA44PubKeySize {
-			return PrefixByteUnknown, AlgUnknown, nil, nil, ErrInvalidPublicKey
+			return PrefixByteUnknown, AlgUnknown, nil, nil, nil, ErrInvalidPublicKey
 		}
-		if _, err := hpke.MLKEM768X25519().NewPublicKey(key[:xwingPubKeySize]); err != nil {
-			return PrefixByteUnknown, AlgUnknown, nil, nil, ErrInvalidPublicKey
+		kemPub, err := hpke.MLKEM768X25519().NewPublicKey(key[:xwingPubKeySize])
+		if err != nil {
+			return PrefixByteUnknown, AlgUnknown, nil, nil, nil, ErrInvalidPublicKey
 		}
 		pk, err := mldsa.NewPublicKey(mldsa.MLDSA44(), key[xwingPubKeySize:])
 		if err != nil {
-			return PrefixByteUnknown, AlgUnknown, nil, nil, ErrInvalidPublicKey
+			return PrefixByteUnknown, AlgUnknown, nil, nil, nil, ErrInvalidPublicKey
 		}
-		return pre, alg, key, pk, nil
+		return pre, alg, key, pk, kemPub, nil
 	}
 	if len(key) != alg.publicKeySize() {
-		return PrefixByteUnknown, AlgUnknown, nil, nil, ErrInvalidPublicKey
+		return PrefixByteUnknown, AlgUnknown, nil, nil, nil, ErrInvalidPublicKey
 	}
 	params, err := alg.mldsaParams()
 	if err != nil {
-		return PrefixByteUnknown, AlgUnknown, nil, nil, ErrInvalidPublicKey
+		return PrefixByteUnknown, AlgUnknown, nil, nil, nil, ErrInvalidPublicKey
 	}
 	pk, err := mldsa.NewPublicKey(params, key)
 	if err != nil {
-		return PrefixByteUnknown, AlgUnknown, nil, nil, ErrInvalidPublicKey
+		return PrefixByteUnknown, AlgUnknown, nil, nil, nil, ErrInvalidPublicKey
 	}
-	return pre, alg, key, pk, nil
+	return pre, alg, key, pk, nil, nil
 }
 
 func decodeID(id string) (PrefixByte, Alg, []byte, error) {
@@ -700,7 +706,7 @@ func encodePQID(prefix PrefixByte, alg Alg, rawPubKey []byte) (string, error) {
 // For Ed25519/X25519 keys, the ID is the public key itself.
 // Returns an error (including ErrKeyIDNotPublicKey) if passed a PQ hash ID or invalid key.
 func IDFromPublicKey(public string) (string, error) {
-	pre, alg, key, _, err := decodePublicKey(public)
+	pre, alg, key, _, _, err := decodePublicKey(public)
 	if err != nil {
 		return "", err
 	}
@@ -751,7 +757,7 @@ func IsValidPublicOperatorKey(src string) bool {
 }
 
 func isValidPublicKey(src string, expected PrefixByte) bool {
-	prefix, _, _, _, err := decodePublicKey(src)
+	prefix, _, _, _, _, err := decodePublicKey(src)
 	return err == nil && prefix == expected
 }
 
