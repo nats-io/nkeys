@@ -100,8 +100,8 @@ func TestMLDSALifecycleAllVariantsAndRoles(t *testing.T) {
 					if err != nil {
 						t.Fatalf("Seed: %v", err)
 					}
-					if len(seed) != 61 {
-						t.Fatalf("seed len = %d, want 61", len(seed))
+					if len(seed) != maxEncodedSeedLen {
+						t.Fatalf("seed len = %d, want %d", len(seed), maxEncodedSeedLen)
 					}
 					if !strings.HasPrefix(string(seed), wantSeedPrefix) {
 						t.Fatalf("seed prefix = %q, want %q", seed[:5], wantSeedPrefix)
@@ -950,6 +950,33 @@ func TestStrkeyAndPublicEdgeCases(t *testing.T) {
 		if _, _, _, err := DecodeSeed(append(append([]byte(nil), s...), '\n')); err == nil {
 			t.Fatalf("DecodeSeed(%v) unexpectedly accepted trailing newline", pair.Algorithm())
 		}
+	}
+
+	// Upper-bound length checks match the largest valid encodings (ML-DSA-87) and reject
+	// oversized inputs before allocating.
+	kp87, err := CreatePairWithAlg(PrefixByteOperator, AlgMLDSA87)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed87, _ := kp87.Seed()
+	pub87, _ := kp87.PublicKey()
+	id87, _ := kp87.ID()
+	if len(pub87) != maxEncodedKeyLen || len(seed87) != maxEncodedSeedLen || len(id87) != maxEncodedIDLen {
+		t.Fatalf("ML-DSA-87 encoded lengths (%d, %d, %d) != max bounds (%d, %d, %d)",
+			len(pub87), len(seed87), len(id87), maxEncodedKeyLen, maxEncodedSeedLen, maxEncodedIDLen)
+	}
+	oversizedKey := bytes.Repeat([]byte{'A'}, maxEncodedKeyLen+1)
+	if _, err := decode(oversizedKey); !errors.Is(err, ErrInvalidEncoding) {
+		t.Fatalf("decode(oversized) = %v, want %v", err, ErrInvalidEncoding)
+	}
+	if IsValidEncoding(oversizedKey) {
+		t.Fatal("expected oversized input to fail IsValidEncoding")
+	}
+	if _, _, _, err := DecodeSeed(bytes.Repeat([]byte{'S'}, maxEncodedSeedLen+1)); !errors.Is(err, ErrInvalidSeed) {
+		t.Fatalf("DecodeSeed(oversized) = %v, want %v", err, ErrInvalidSeed)
+	}
+	if IsValidID(strings.Repeat("U", maxEncodedIDLen+1)) {
+		t.Fatal("expected oversized input to fail IsValidID")
 	}
 }
 

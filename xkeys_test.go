@@ -42,8 +42,8 @@ func testCurveV2(t *testing.T, kp KeyPair) {
 	if err != nil {
 		t.Fatalf("Unexpected error retrieving seed: %v", err)
 	}
-	if len(seed) != 61 || !strings.HasPrefix(string(seed), "SXPQW") {
-		t.Fatalf("Expected 61-char SXPQW... seed, got len=%d %q", len(seed), seed)
+	if len(seed) != maxEncodedSeedLen || !strings.HasPrefix(string(seed), "SXPQW") {
+		t.Fatalf("Expected %d-char SXPQW... seed, got len=%d %q", maxEncodedSeedLen, len(seed), seed)
 	}
 	alg, _, err := Decode(PrefixByteSeed, seed)
 	if err != nil || alg != AlgXWingMLDSA44 {

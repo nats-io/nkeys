@@ -384,11 +384,19 @@ func IsValidEncoding(src []byte) bool {
 	return err == nil
 }
 
+const (
+	// Upper bounds for unpadded RFC 4648 Base32 encodings (header + payload + 2-byte CRC16).
+	// Checked before heap allocation in decode / DecodeSeed / decodeID.
+	maxEncodedKeyLen  = ((3+mldsa.MLDSA87PublicKeySize+2)*8 + 4) / 5 // 4156 chars (ML-DSA-87 public key)
+	maxEncodedSeedLen = ((4+seedLen+2)*8 + 4) / 5                    // 61 chars (4-byte PQ seed)
+	maxEncodedIDLen   = ((3+sha512.Size+2)*8 + 4) / 5                // 111 chars (ML-DSA-87 SHA-512 ID)
+)
+
 // decode decodes canonical unpadded uppercase RFC 4648 base32 and verifies the CRC16 checksum.
 // Non-canonical inputs (embedded CR/LF, non-zero trailing pad bits, or truncated trailing groups)
-// are rejected.
+// and inputs exceeding maxEncodedKeyLen are rejected.
 func decode(src []byte) ([]byte, error) {
-	if len(src) == 0 {
+	if len(src) == 0 || len(src) > maxEncodedKeyLen {
 		return nil, ErrInvalidEncoding
 	}
 	raw := make([]byte, b32Enc.DecodedLen(len(src)))
@@ -519,6 +527,9 @@ func decodeSeedRaw(raw []byte) (PrefixByte, Alg, []byte, error) {
 // with a valid public role type and algorithm, and returns the public role prefix, algorithm,
 // and raw 32-byte seed.
 func DecodeSeed(src []byte) (PrefixByte, Alg, []byte, error) {
+	if len(src) == 0 || len(src) > maxEncodedSeedLen {
+		return PrefixByteSeed, AlgUnknown, nil, ErrInvalidSeed
+	}
 	raw, err := decode(src)
 	if err != nil {
 		return PrefixByteSeed, AlgUnknown, nil, err
@@ -662,6 +673,9 @@ func decodePublicKey(public string) (PrefixByte, Alg, []byte, *mldsa.PublicKey, 
 }
 
 func decodeID(id string) (PrefixByte, Alg, []byte, error) {
+	if len(id) == 0 || len(id) > maxEncodedIDLen {
+		return PrefixByteUnknown, AlgUnknown, nil, ErrInvalidID
+	}
 	raw, err := decode([]byte(id))
 	if err != nil {
 		return PrefixByteUnknown, AlgUnknown, nil, ErrInvalidID
