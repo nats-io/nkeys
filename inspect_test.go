@@ -13,7 +13,10 @@
 
 package nkeys
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestInspect(t *testing.T) {
 	roles := []PrefixByte{PrefixByteUser, PrefixByteAccount, PrefixByteServer, PrefixByteCluster, PrefixByteOperator}
@@ -107,23 +110,25 @@ func TestInspectInvalid(t *testing.T) {
 	corrupt := pk[:20] + string(flip) + pk[21:]
 
 	for name, src := range map[string]string{
-		"empty":         "",
-		"garbage":       "not a key",
-		"bad checksum":  corrupt,
-		"interior ws":   id[:10] + "\n" + id[10:],
-		"short public":  string(shortPub),
-		"short private": string(shortPriv),
-		"short id":      string(shortID),
-		"bad seed":      string(badSeed),
-		"bad header":    string(badHeader),
+		"empty":           "",
+		"whitespace only": " \t\r\n ",
+		"oversized":       strings.Repeat("A", maxEncodedKeyLen+1),
+		"garbage":         "not a key",
+		"bad checksum":    corrupt,
+		"interior ws":     id[:10] + "\n" + id[10:],
+		"short public":    string(shortPub),
+		"short private":   string(shortPriv),
+		"short id":        string(shortID),
+		"bad seed":        string(badSeed),
+		"bad header":      string(badHeader),
 	} {
 		t.Run(name, func(t *testing.T) {
 			info, err := Inspect(src)
 			if err == nil {
 				t.Fatalf("expected error, got %+v", info)
 			}
-			if info != (Info{}) {
-				t.Fatalf("expected zero info, got %+v", info)
+			if info != unknownInfo {
+				t.Fatalf("expected unknownInfo %+v, got %+v", unknownInfo, info)
 			}
 		})
 	}

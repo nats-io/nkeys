@@ -57,10 +57,10 @@ type Info struct {
 	Alg  Alg
 }
 
-// IsPostQuantum reports whether a is a post-quantum algorithm
-// (ML-DSA-44/65/87 or X-Wing + ML-DSA-44).
-func (a Alg) IsPostQuantum() bool {
-	return a.isMLDSA() || a == AlgXWingMLDSA44
+var unknownInfo = Info{
+	Kind: KindUnknown,
+	Role: PrefixByteUnknown,
+	Alg:  AlgUnknown,
 }
 
 // IsPostQuantum reports whether the value uses a post-quantum algorithm.
@@ -79,26 +79,32 @@ func (i Info) IsID() bool {
 
 // Inspect decodes src once and reports its kind, role and algorithm.
 // Leading and trailing whitespace is ignored.
-// It checks the encoding, checksum, header and payload length, but does not
-// parse the key material; use FromPublicKey or FromSeed for a usable key.
+// It checks canonical encoding, checksum, header and payload length, but does not
+// parse the key material; use IsValid*ID, IsValidPublic*Key, FromPublicKey, or FromSeed
+// for strict wire validation and usable keys. On error, the returned Info has
+// KindUnknown, PrefixByteUnknown, and AlgUnknown.
 func Inspect(src string) (Info, error) {
-	raw, err := decode([]byte(strings.TrimSpace(src)))
+	trimmed := strings.TrimSpace(src)
+	if len(trimmed) == 0 || len(trimmed) > maxEncodedKeyLen {
+		return unknownInfo, ErrInvalidEncoding
+	}
+	raw, err := decode([]byte(trimmed))
 	if err != nil {
-		return Info{}, err
+		return unknownInfo, err
 	}
 	defer clear(raw)
 
 	if PrefixByte(raw[0]&0xF8) == PrefixByteSeed {
 		role, alg, _, err := decodeSeedRaw(raw)
 		if err != nil {
-			return Info{}, err
+			return unknownInfo, err
 		}
 		return Info{Kind: KindSeed, Role: role, Alg: alg}, nil
 	}
 
 	pre, alg, isID, payload, err := decodeHeader(raw)
 	if err != nil {
-		return Info{}, err
+		return unknownInfo, err
 	}
 	switch {
 	case pre == PrefixBytePrivate:
@@ -107,17 +113,17 @@ func Inspect(src string) (Info, error) {
 			want = ed25519.PrivateKeySize
 		}
 		if len(payload) != want {
-			return Info{}, ErrInvalidPrivateKey
+			return unknownInfo, ErrInvalidPrivateKey
 		}
 		return Info{Kind: KindPrivate, Role: PrefixByteUnknown, Alg: alg}, nil
 	case isID:
 		if len(payload) != alg.idDigestSize() {
-			return Info{}, ErrInvalidID
+			return unknownInfo, ErrInvalidID
 		}
 		return Info{Kind: KindID, Role: pre, Alg: alg}, nil
 	default:
 		if len(payload) != alg.publicKeySize() {
-			return Info{}, ErrInvalidPublicKey
+			return unknownInfo, ErrInvalidPublicKey
 		}
 		return Info{Kind: KindPublic, Role: pre, Alg: alg}, nil
 	}
