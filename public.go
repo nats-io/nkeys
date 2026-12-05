@@ -1,4 +1,4 @@
-// Copyright 2018-2024 The NATS Authors
+// Copyright 2018-2026 The NATS Authors
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
@@ -15,24 +15,38 @@ package nkeys
 
 import (
 	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
 	"io"
 )
 
 // A KeyPair from a public key capable of verifying only.
 type pub struct {
-	pre PrefixByte
-	pub ed25519.PublicKey
+	pre      PrefixByte
+	alg      Alg
+	pub      []byte
+	mldsaPub *mldsa.PublicKey
+}
+
+// Algorithm returns the cryptographic algorithm of this public key.
+func (p *pub) Algorithm() Alg {
+	return p.alg
 }
 
 // PublicKey will return the encoded public key associated with the KeyPair.
-// All KeyPairs have a public key.
 func (p *pub) PublicKey() (string, error) {
-	pk, err := Encode(p.pre, p.pub)
+	pk, err := Encode(p.pre, p.alg, p.pub)
 	if err != nil {
 		return "", err
 	}
 	return string(pk), nil
+}
+
+// ID returns the canonical short identifier for this public key.
+func (p *pub) ID() (string, error) {
+	if p.alg == AlgEd25519 || p.alg == AlgX25519 {
+		return p.PublicKey()
+	}
+	return encodePQID(p.pre, p.alg, p.pub)
 }
 
 // Seed will return an error since this is not available for public key only KeyPairs.
@@ -52,19 +66,36 @@ func (p *pub) Sign(input []byte) ([]byte, error) {
 
 // Verify will verify the input against a signature utilizing the public key.
 func (p *pub) Verify(input []byte, sig []byte) error {
-	if len(p.pub) != ed25519.PublicKeySize {
-		return ErrInvalidPublicKey
+	if p.pre == PrefixByteCurve {
+		return ErrInvalidCurveKeyOperation
 	}
-	if !ed25519.Verify(p.pub, input, sig) {
-		return ErrInvalidSignature
+	if p.alg == AlgEd25519 {
+		if len(p.pub) != ed25519.PublicKeySize {
+			return ErrInvalidPublicKey
+		}
+		if !ed25519.Verify(ed25519.PublicKey(p.pub), input, sig) {
+			return ErrInvalidSignature
+		}
+		return nil
 	}
-	return nil
+	if p.alg.isMLDSA() {
+		if p.mldsaPub == nil {
+			return ErrInvalidPublicKey
+		}
+		if err := mldsa.Verify(p.mldsaPub, input, sig, nil); err != nil {
+			return ErrInvalidSignature
+		}
+		return nil
+	}
+	return ErrInvalidAlgorithm
 }
 
-// Wipe will randomize the public key and erase the pre byte.
+// Wipe clears the public key buffer and invalidates the KeyPair.
 func (p *pub) Wipe() {
 	p.pre = '0'
-	io.ReadFull(rand.Reader, p.pub)
+	p.alg = AlgUnknown
+	p.mldsaPub = nil
+	clear(p.pub)
 }
 
 func (p *pub) Seal(input []byte, recipient string) ([]byte, error) {
@@ -73,6 +104,7 @@ func (p *pub) Seal(input []byte, recipient string) ([]byte, error) {
 	}
 	return nil, ErrInvalidNKeyOperation
 }
+
 func (p *pub) SealWithRand(input []byte, _recipient string, rr io.Reader) ([]byte, error) {
 	if p.pre == PrefixByteCurve {
 		return nil, ErrCannotSeal

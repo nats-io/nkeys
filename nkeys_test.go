@@ -16,6 +16,7 @@ package nkeys
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -42,7 +43,7 @@ func TestKeyPairFromKnownSeed(t *testing.T) {
 	}
 	for _, prefix := range []PrefixByte{PrefixByteUser, PrefixByteAccount, PrefixByteServer, PrefixByteCluster, PrefixByteOperator} {
 		t.Run(prefix.String(), func(t *testing.T) {
-			pair, err := FromRawSeed(prefix, raw)
+			pair, err := FromRawSeed(prefix, AlgEd25519, raw)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -55,22 +56,32 @@ func TestKeyPairFromKnownSeed(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, kp := range []KeyPair{pair, restored} {
+				if kp.Algorithm() != AlgEd25519 {
+					t.Fatalf("Algorithm() = %v, want %v", kp.Algorithm(), AlgEd25519)
+				}
 				got, err := kp.PublicKey()
 				if err != nil {
 					t.Fatal(err)
 				}
-				expected, err := Encode(prefix, public)
+				expected, err := Encode(prefix, AlgEd25519, public)
 				if err != nil {
 					t.Fatal(err)
 				}
 				if got != string(expected) {
 					t.Fatalf("public key for prefix %d = %q, want %q", prefix, got, expected)
 				}
+				gotID, err := kp.ID()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if gotID != got {
+					t.Fatalf("Ed25519 ID() = %q, want %q", gotID, got)
+				}
 				private, err := kp.PrivateKey()
 				if err != nil {
 					t.Fatal(err)
 				}
-				expectedPrivate, err := Encode(PrefixBytePrivate, append(append([]byte{}, raw...), public...))
+				expectedPrivate, err := Encode(PrefixBytePrivate, AlgEd25519, append(append([]byte{}, raw...), public...))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -124,16 +135,19 @@ func TestEncode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Unexpected error reading from crypto/rand: %v", err)
 	}
-	_, err = Encode(PrefixByteUser, rawKey[:])
+	_, err = Encode(PrefixByteUser, AlgEd25519, rawKey[:])
 	if err != nil {
 		t.Fatalf("Unexpected error from Encode: %v", err)
 	}
-	str, err := Encode(22<<3, rawKey[:])
+	str, err := Encode(22<<3, AlgEd25519, rawKey[:])
 	if err == nil {
 		t.Fatal("Expected an error from Encode but received nil")
 	}
 	if str != nil {
 		t.Fatalf("Expected empty string from Encode: got %s", str)
+	}
+	if _, err := Encode(PrefixByteUser, Alg(7), rawKey[:]); err != ErrInvalidAlgorithm {
+		t.Fatalf("Expected %v, got %v", ErrInvalidAlgorithm, err)
 	}
 }
 
@@ -144,14 +158,17 @@ func TestDecode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Unexpected error reading from crypto/rand: %v", err)
 	}
-	str, err := Encode(PrefixByteUser, rawKey[:])
+	str, err := Encode(PrefixByteUser, AlgEd25519, rawKey[:])
 	if err != nil {
 		t.Fatalf("Unexpected error from Encode: %v", err)
 	}
 
-	decoded, err := Decode(PrefixByteUser, str)
+	alg, decoded, err := Decode(PrefixByteUser, str)
 	if err != nil {
 		t.Fatalf("Unexpected error from Decode: %v", err)
+	}
+	if alg != AlgEd25519 {
+		t.Fatalf("Expected AlgEd25519, got %v", alg)
 	}
 	if !bytes.Equal(decoded, rawKey[:]) {
 		t.Fatalf("Decoded does not match the original")
@@ -165,12 +182,12 @@ func TestSeed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Unexpected error reading from crypto/rand: %v", err)
 	}
-	// Seeds need to be 64 bytes
-	if _, err := EncodeSeed(PrefixByteUser, rawKeyShort[:]); err != ErrInvalidSeedLen {
-		t.Fatalf("Did not receive ErrInvalidSeed error, received %v", err)
+	// Seeds need to be 32 bytes
+	if _, err := EncodeSeed(PrefixByteUser, AlgMLDSA44, rawKeyShort[:]); err != ErrInvalidSeedLen {
+		t.Fatalf("Did not receive ErrInvalidSeedLen error, received %v", err)
 	}
 	// Seeds need to be typed with only public types.
-	if _, err := EncodeSeed(PrefixByteSeed, rawKeyShort[:]); err != ErrInvalidPrefixByte {
+	if _, err := EncodeSeed(PrefixByteSeed, AlgMLDSA44, rawKeyShort[:]); err != ErrInvalidPrefixByte {
 		t.Fatalf("Did not receive ErrInvalidPrefixByte error, received %v", err)
 	}
 
@@ -181,21 +198,26 @@ func TestSeed(t *testing.T) {
 		t.Fatalf("Unexpected error reading from crypto/rand: %v", err)
 	}
 
-	seed, err := EncodeSeed(PrefixByteUser, rawSeed[:])
-	if err != nil {
-		t.Fatalf("EncodeSeed received an error: %v", err)
-	}
+	for _, wantAlg := range []Alg{AlgEd25519, AlgMLDSA44, AlgMLDSA65, AlgMLDSA87} {
+		seed, err := EncodeSeed(PrefixByteUser, wantAlg, rawSeed[:])
+		if err != nil {
+			t.Fatalf("EncodeSeed(%v) received an error: %v", wantAlg, err)
+		}
 
-	pre, decoded, err := DecodeSeed(seed)
-	if err != nil {
-		t.Fatalf("Got an unexpected error from DecodeSeed: %v", err)
-	}
-	if pre != PrefixByteUser {
-		t.Fatalf("Expected the prefix to be PrefixByteUser(%v), got %v",
-			PrefixByteUser, pre)
-	}
-	if !bytes.Equal(decoded, rawSeed[:]) {
-		t.Fatalf("Decoded seed does not match the original")
+		pre, alg, decoded, err := DecodeSeed(seed)
+		if err != nil {
+			t.Fatalf("Got an unexpected error from DecodeSeed(%v): %v", wantAlg, err)
+		}
+		if pre != PrefixByteUser {
+			t.Fatalf("Expected the prefix to be PrefixByteUser(%v), got %v",
+				PrefixByteUser, pre)
+		}
+		if alg != wantAlg {
+			t.Fatalf("Expected alg %v, got %v", wantAlg, alg)
+		}
+		if !bytes.Equal(decoded, rawSeed[:]) {
+			t.Fatalf("Decoded seed does not match the original")
+		}
 	}
 }
 
@@ -207,13 +229,19 @@ func TestAccount(t *testing.T) {
 	if account == nil {
 		t.Fatal("Expect a non-nil account")
 	}
+	if account.Algorithm() != AlgMLDSA44 {
+		t.Fatalf("Expected default algorithm AlgMLDSA44, got %v", account.Algorithm())
+	}
 	seed, err := account.Seed()
 	if err != nil {
 		t.Fatalf("Unexpected error retrieving seed: %v", err)
 	}
-	_, err = Decode(PrefixByteSeed, seed)
+	alg, _, err := Decode(PrefixByteSeed, seed)
 	if err != nil {
-		t.Fatalf("Expected a proper seed string, got %s", seed)
+		t.Fatalf("Expected a proper seed string, got %s: %v", seed, err)
+	}
+	if alg != AlgMLDSA44 {
+		t.Fatalf("Expected AlgMLDSA44 from Decode, got %v", alg)
 	}
 
 	// Check Public
@@ -226,6 +254,21 @@ func TestAccount(t *testing.T) {
 	}
 	if !IsValidPublicAccountKey(public) {
 		t.Fatalf("Not a valid public account key")
+	}
+
+	// Check ID
+	id, err := account.ID()
+	if err != nil {
+		t.Fatalf("Received an error retrieving ID: %v", err)
+	}
+	if id[0] != 'A' || len(id) != 60 || id[:4] != "APQ2" {
+		t.Fatalf("Expected 60-char 'APQ2...' ID, got len=%d %q", len(id), id)
+	}
+	if !IsValidAccountID(id) {
+		t.Fatalf("Not a valid account ID")
+	}
+	if err := MatchPublicKeyToID(public, id); err != nil {
+		t.Fatalf("MatchPublicKeyToID failed: %v", err)
 	}
 
 	// Check Private
@@ -243,9 +286,9 @@ func TestAccount(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Unexpected error signing from account: %v", err)
 	}
-	if len(sig) != ed25519.SignatureSize {
+	if len(sig) != mldsa.MLDSA44SignatureSize {
 		t.Fatalf("Expected signature size of %d but got %d",
-			ed25519.SignatureSize, len(sig))
+			mldsa.MLDSA44SignatureSize, len(sig))
 	}
 	err = account.Verify(data, sig)
 	if err != nil {
@@ -293,7 +336,7 @@ func TestOperator(t *testing.T) {
 		t.Fatalf("Expected a prefix of 'O' but got %c", public[0])
 	}
 	if !IsValidPublicOperatorKey(public) {
-		t.Fatalf("Not a valid public cluster key")
+		t.Fatalf("Not a valid public operator key")
 	}
 }
 
@@ -380,12 +423,12 @@ func TestIsValidPublic(t *testing.T) {
 		t.Fatalf("Expected pub to be a valid public key")
 	}
 
-	shortPub, _ := Encode(PrefixByteUser, make([]byte, ed25519.PublicKeySize-1))
+	shortPub, _ := Encode(PrefixByteUser, AlgEd25519, make([]byte, ed25519.PublicKeySize-1))
 	if IsValidPublicKey(string(shortPub)) {
 		t.Fatalf("Expected short public key to not be valid")
 	}
 
-	longPub, _ := Encode(PrefixByteUser, make([]byte, ed25519.PublicKeySize+1))
+	longPub, _ := Encode(PrefixByteUser, AlgEd25519, make([]byte, ed25519.PublicKeySize+1))
 	if IsValidPublicKey(string(longPub)) {
 		t.Fatalf("Expected long public key to not be valid")
 	}
@@ -461,19 +504,19 @@ func TestFromPublic(t *testing.T) {
 }
 
 func TestFromPublicKeyRequiresValidLength(t *testing.T) {
-	shortPub, _ := Encode(PrefixByteUser, make([]byte, ed25519.PublicKeySize-1))
+	shortPub, _ := Encode(PrefixByteUser, AlgEd25519, make([]byte, ed25519.PublicKeySize-1))
 	if _, err := FromPublicKey(string(shortPub)); err != ErrInvalidPublicKey {
 		t.Fatalf("Expected %v for short public key, got %v", ErrInvalidPublicKey, err)
 	}
 
-	longPub, _ := Encode(PrefixByteUser, make([]byte, ed25519.PublicKeySize+1))
+	longPub, _ := Encode(PrefixByteUser, AlgEd25519, make([]byte, ed25519.PublicKeySize+1))
 	if _, err := FromPublicKey(string(longPub)); err != ErrInvalidPublicKey {
 		t.Fatalf("Expected %v for long public key, got %v", ErrInvalidPublicKey, err)
 	}
 }
 
 func TestPublicVerifyRequiresValidPublicKeyLength(t *testing.T) {
-	pubUser := &pub{pre: PrefixByteUser, pub: make([]byte, ed25519.PublicKeySize-1)}
+	pubUser := &pub{pre: PrefixByteUser, alg: AlgEd25519, pub: make([]byte, ed25519.PublicKeySize-1)}
 	if err := pubUser.Verify([]byte("data"), make([]byte, ed25519.SignatureSize)); err != ErrInvalidPublicKey {
 		t.Fatalf("Expected %v for short public key, got %v", ErrInvalidPublicKey, err)
 	}
@@ -543,19 +586,22 @@ func encodeTestSeed(public PrefixByte, src []byte) []byte {
 
 func TestKeyPairFailures(t *testing.T) {
 	var tooshort [8]byte
-	if _, err := EncodeSeed(PrefixByteUser, tooshort[:]); err == nil {
+	if _, err := EncodeSeed(PrefixByteUser, AlgMLDSA44, tooshort[:]); err == nil {
 		t.Fatal("Expected an error with insufficient rand")
 	}
 
 	if _, err := CreatePair(PrefixBytePrivate); err == nil {
 		t.Fatal("Expected an error with non-public prefix")
 	}
-	kpbad := &kp{[]byte("SEEDBAD")}
-	if _, _, err := kpbad.keys(); err == nil {
+	kpbad := &kp{seed: []byte("SEEDBAD"), alg: AlgUnknown}
+	if _, _, _, err := kpbad.rawSeed(); err == nil {
 		t.Fatal("Expected an error decoding keys with a bad seed")
 	}
 	if _, err := kpbad.PublicKey(); err == nil {
 		t.Fatal("Expected an error getting PublicKey from KP with a bad seed")
+	}
+	if _, err := kpbad.ID(); err == nil {
+		t.Fatal("Expected an error getting ID from KP with a bad seed")
 	}
 	if _, err := kpbad.PrivateKey(); err == nil {
 		t.Fatal("Expected an error getting PrivateKey from KP with a bad seed")
@@ -573,37 +619,40 @@ func TestBadDecode(t *testing.T) {
 		t.Fatal("Expected an error decoding a too short string")
 	}
 
-	// Create invalid checksum
+	// Create invalid checksum using valid Base32 characters so CRC validation itself is exercised.
 	account, _ := CreateAccount()
 	pkey, _ := account.PublicKey()
 	bpkey := []byte(pkey)
-	bpkey[len(pkey)-1] = '0'
-	bpkey[len(pkey)-2] = '0'
+	if bpkey[len(pkey)-1] == 'A' {
+		bpkey[len(pkey)-1] = 'B'
+	} else {
+		bpkey[len(pkey)-1] = 'A'
+	}
 	if _, err := decode(bpkey); err == nil {
 		t.Fatal("Expected error on decode with bad checksum")
 	}
 
-	if _, err := Decode(PrefixByteUser, []byte(pkey)); err == nil {
+	if _, _, err := Decode(PrefixByteUser, []byte(pkey)); err == nil {
 		t.Fatal("Expected error on Decode with mismatched prefix")
 	}
-	if _, err := Decode(PrefixByte(3<<3), []byte(pkey)); err == nil {
+	if _, _, err := Decode(PrefixByte(3<<3), []byte(pkey)); err == nil {
 		t.Fatal("Expected error on Decode with invalid prefix")
 	}
-	if _, err := Decode(PrefixByteAccount, bpkey); err == nil {
+	if _, _, err := Decode(PrefixByteAccount, bpkey); err == nil {
 		t.Fatal("Expected error on Decode with bad checksum")
 	}
 	// Seed version
-	if _, _, err := DecodeSeed(bpkey); err == nil {
+	if _, _, _, err := DecodeSeed(bpkey); err == nil {
 		t.Fatal("Expected error on DecodeSeed with bad checksum")
 	}
-	if _, _, err := DecodeSeed([]byte(pkey)); err == nil {
+	if _, _, _, err := DecodeSeed([]byte(pkey)); err == nil {
 		t.Fatal("Expected error on DecodeSeed with bad seed type")
 	}
 
 	seed, _ := account.Seed()
 	bseed := []byte(seed)
 	bseed[1] = 'S'
-	if _, _, err := DecodeSeed(bseed); err == nil {
+	if _, _, _, err := DecodeSeed(bseed); err == nil {
 		t.Fatal("Expected error on DecodeSeed with bad prefix type")
 	}
 	if _, err := FromSeed(bseed); err == nil {
@@ -624,8 +673,8 @@ func TestFromRawSeed(t *testing.T) {
 		t.Fatalf("Expected non-nil error on CreateUser, received %v", err)
 	}
 	se, _ := user.Seed()
-	_, raw, _ := DecodeSeed(se)
-	user2, err := FromRawSeed(PrefixByteUser, raw)
+	_, alg, raw, _ := DecodeSeed(se)
+	user2, err := FromRawSeed(PrefixByteUser, alg, raw)
 	if err != nil {
 		t.Fatalf("Expected non-nil error on FromRawSeed, received %v", err)
 	}
