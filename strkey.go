@@ -122,6 +122,12 @@ func (a Alg) String() string {
 	}
 }
 
+// IsPostQuantum reports whether a is a post-quantum algorithm
+// (ML-DSA-44/65/87 or X-Wing + ML-DSA-44).
+func (a Alg) IsPostQuantum() bool {
+	return a.isMLDSA() || a == AlgXWingMLDSA44
+}
+
 func (a Alg) isMLDSA() bool {
 	return a == AlgMLDSA44 || a == AlgMLDSA65 || a == AlgMLDSA87
 }

@@ -686,6 +686,22 @@ func TestStrkeyAndPublicEdgeCases(t *testing.T) {
 	if got := AlgUnknown.String(); got != "unknown" {
 		t.Fatalf("AlgUnknown.String() = %q, want unknown", got)
 	}
+	for _, tc := range []struct {
+		alg  Alg
+		want bool
+	}{
+		{AlgEd25519, false},
+		{AlgX25519, false},
+		{AlgMLDSA44, true},
+		{AlgMLDSA65, true},
+		{AlgMLDSA87, true},
+		{AlgXWingMLDSA44, true},
+		{AlgUnknown, false},
+	} {
+		if got := tc.alg.IsPostQuantum(); got != tc.want {
+			t.Fatalf("%v.IsPostQuantum() = %v, want %v", tc.alg, got, tc.want)
+		}
+	}
 
 	// Exercise internal Alg helpers on all variants including unknown.
 	if AlgEd25519.publicKeySize() != 32 || AlgX25519.publicKeySize() != 32 ||

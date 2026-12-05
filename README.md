@@ -57,7 +57,7 @@ Post-quantum public keys are several kilobytes long, which is too large for comp
   - `FromPublicKey` and `IDFromPublicKey` return `ErrKeyIDNotPublicKey` if given a PQ hash ID.
   - `IsValidID` and role-specific validators (`IsValidUserID`, `IsValidAccountID`, `IsValidServerID`, `IsValidClusterID`, `IsValidOperatorID`, `IsValidCurveID`) accept classical public keys and PQ hash IDs, and reject full PQ public keys.
   - `MatchPublicKeyToID(pub, id)` verifies that a full public key corresponds to a given canonical ID.
-  - `Algorithm(src)` inspects any encoded seed, private key, public key, or ID and returns its `Alg`.
+  - `Algorithm(src)` inspects any encoded seed, private key, public key, or ID and returns its `Alg` (with `Alg.IsPostQuantum()` to distinguish post-quantum from classical algorithms).
 
 ## Installation
 
