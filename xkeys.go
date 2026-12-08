@@ -580,6 +580,14 @@ func (pair *ckp) Sign(_ []byte) ([]byte, error) {
 	return nil, ErrInvalidCurveKeyOperation
 }
 
+func (pair *ckp) SignWithContext(_ []byte, _ string) ([]byte, error) {
+	return nil, ErrInvalidCurveKeyOperation
+}
+
 func (pair *ckp) Verify(_ []byte, _ []byte) error {
+	return ErrInvalidCurveKeyOperation
+}
+
+func (pair *ckp) VerifyWithContext(_ []byte, _ []byte, _ string) error {
 	return ErrInvalidCurveKeyOperation
 }

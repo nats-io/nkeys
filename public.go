@@ -64,12 +64,30 @@ func (p *pub) Sign(input []byte) ([]byte, error) {
 	return nil, ErrCannotSign
 }
 
+// SignWithContext will return an error since this is not available for public key only KeyPairs.
+func (p *pub) SignWithContext(input []byte, context string) ([]byte, error) {
+	return nil, ErrCannotSign
+}
+
 // Verify will verify the input against a signature utilizing the public key.
 func (p *pub) Verify(input []byte, sig []byte) error {
+	return p.VerifyWithContext(input, sig, "")
+}
+
+// VerifyWithContext verifies the input against a signature under an explicit
+// FIPS 204 context string (up to 255 bytes). Non-empty contexts are supported
+// only on ML-DSA keys and return ErrContextNotSupported on Ed25519 keys.
+func (p *pub) VerifyWithContext(input []byte, sig []byte, context string) error {
 	if p.pre == PrefixByteCurve {
 		return ErrInvalidCurveKeyOperation
 	}
+	if len(context) > MaxContextLength {
+		return ErrInvalidContext
+	}
 	if p.alg == AlgEd25519 {
+		if context != "" {
+			return ErrContextNotSupported
+		}
 		if len(p.pub) != ed25519.PublicKeySize {
 			return ErrInvalidPublicKey
 		}
@@ -82,7 +100,11 @@ func (p *pub) Verify(input []byte, sig []byte) error {
 		if p.mldsaPub == nil {
 			return ErrInvalidPublicKey
 		}
-		if err := mldsa.Verify(p.mldsaPub, input, sig, nil); err != nil {
+		var opts *mldsa.Options
+		if context != "" {
+			opts = &mldsa.Options{Context: context}
+		}
+		if err := mldsa.Verify(p.mldsaPub, input, sig, opts); err != nil {
 			return ErrInvalidSignature
 		}
 		return nil

@@ -996,6 +996,141 @@ func TestStrkeyAndPublicEdgeCases(t *testing.T) {
 	}
 }
 
+func TestMLDSASignVerifyWithContext(t *testing.T) {
+	msg := []byte("domain-separated-nonce-payload")
+	contexts := []string{
+		ContextClientAuthNonceV1,
+		ContextLeafAuthNonceV1,
+		ContextProxyAuthNonceV1,
+		ContextJWTV2,
+		strings.Repeat("x", MaxContextLength),
+	}
+	tooLongCtx := strings.Repeat("x", MaxContextLength+1)
+
+	for _, alg := range []Alg{AlgMLDSA44, AlgMLDSA65, AlgMLDSA87} {
+		t.Run(alg.String(), func(t *testing.T) {
+			kp, err := CreatePairWithAlg(PrefixByteUser, alg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pkStr, err := kp.PublicKey()
+			if err != nil {
+				t.Fatal(err)
+			}
+			pub, err := FromPublicKey(pkStr)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Empty context matches Sign/Verify.
+			emptySig, err := kp.SignWithContext(msg, "")
+			if err != nil {
+				t.Fatalf("SignWithContext(empty): %v", err)
+			}
+			if err := kp.Verify(msg, emptySig); err != nil {
+				t.Fatalf("Verify(emptySig): %v", err)
+			}
+			if err := pub.VerifyWithContext(msg, emptySig, ""); err != nil {
+				t.Fatalf("pub.VerifyWithContext(empty): %v", err)
+			}
+
+			for i, ctx := range contexts {
+				sig, err := kp.SignWithContext(msg, ctx)
+				if err != nil {
+					t.Fatalf("SignWithContext(%q): %v", ctx, err)
+				}
+				if err := kp.VerifyWithContext(msg, sig, ctx); err != nil {
+					t.Fatalf("kp.VerifyWithContext(%q): %v", ctx, err)
+				}
+				if err := pub.VerifyWithContext(msg, sig, ctx); err != nil {
+					t.Fatalf("pub.VerifyWithContext(%q): %v", ctx, err)
+				}
+				// Must NOT verify under empty context (kills signing oracle).
+				if err := kp.Verify(msg, sig); !errors.Is(err, ErrInvalidSignature) {
+					t.Fatalf("kp.Verify(ctxSig) = %v, want %v", err, ErrInvalidSignature)
+				}
+				if err := pub.Verify(msg, sig); !errors.Is(err, ErrInvalidSignature) {
+					t.Fatalf("pub.Verify(ctxSig) = %v, want %v", err, ErrInvalidSignature)
+				}
+				// Empty-context sig must NOT verify under non-empty context.
+				if err := pub.VerifyWithContext(msg, emptySig, ctx); !errors.Is(err, ErrInvalidSignature) {
+					t.Fatalf("pub.VerifyWithContext(emptySig, %q) = %v, want %v", ctx, err, ErrInvalidSignature)
+				}
+				// Must NOT verify under a different context.
+				otherCtx := contexts[(i+1)%len(contexts)]
+				if err := pub.VerifyWithContext(msg, sig, otherCtx); !errors.Is(err, ErrInvalidSignature) {
+					t.Fatalf("pub.VerifyWithContext(wrong ctx) = %v, want %v", err, ErrInvalidSignature)
+				}
+			}
+
+			// Context > 255 bytes must fail with ErrInvalidContext.
+			if _, err := kp.SignWithContext(msg, tooLongCtx); !errors.Is(err, ErrInvalidContext) {
+				t.Fatalf("SignWithContext(>255) = %v, want %v", err, ErrInvalidContext)
+			}
+			if err := kp.VerifyWithContext(msg, emptySig, tooLongCtx); !errors.Is(err, ErrInvalidContext) {
+				t.Fatalf("kp.VerifyWithContext(>255) = %v, want %v", err, ErrInvalidContext)
+			}
+			if err := pub.VerifyWithContext(msg, emptySig, tooLongCtx); !errors.Is(err, ErrInvalidContext) {
+				t.Fatalf("pub.VerifyWithContext(>255) = %v, want %v", err, ErrInvalidContext)
+			}
+			// Public-only key cannot sign with context.
+			if _, err := pub.SignWithContext(msg, ContextClientAuthNonceV1); !errors.Is(err, ErrCannotSign) {
+				t.Fatalf("pub.SignWithContext = %v, want %v", err, ErrCannotSign)
+			}
+			// Wiped key fails both SignWithContext and VerifyWithContext.
+			kp.Wipe()
+			if _, err := kp.SignWithContext(msg, ContextClientAuthNonceV1); err == nil {
+				t.Fatal("expected SignWithContext after Wipe to fail")
+			}
+			if err := kp.VerifyWithContext(msg, emptySig, ContextClientAuthNonceV1); err == nil {
+				t.Fatal("expected VerifyWithContext after Wipe to fail")
+			}
+		})
+	}
+
+	// Ed25519: empty context works, non-empty context fails closed with ErrContextNotSupported.
+	edKP, err := CreatePairWithAlg(PrefixByteUser, AlgEd25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edPubStr, err := edKP.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	edPub, err := FromPublicKey(edPubStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edSig, err := edKP.SignWithContext(msg, "")
+	if err != nil {
+		t.Fatalf("ed SignWithContext(empty): %v", err)
+	}
+	if err := edPub.VerifyWithContext(msg, edSig, ""); err != nil {
+		t.Fatalf("ed VerifyWithContext(empty): %v", err)
+	}
+	if _, err := edKP.SignWithContext(msg, ContextClientAuthNonceV1); !errors.Is(err, ErrContextNotSupported) {
+		t.Fatalf("ed SignWithContext(non-empty) = %v, want %v", err, ErrContextNotSupported)
+	}
+	if err := edKP.VerifyWithContext(msg, edSig, ContextClientAuthNonceV1); !errors.Is(err, ErrContextNotSupported) {
+		t.Fatalf("ed kp.VerifyWithContext(non-empty) = %v, want %v", err, ErrContextNotSupported)
+	}
+	if err := edPub.VerifyWithContext(msg, edSig, ContextClientAuthNonceV1); !errors.Is(err, ErrContextNotSupported) {
+		t.Fatalf("ed pub.VerifyWithContext(non-empty) = %v, want %v", err, ErrContextNotSupported)
+	}
+
+	// Curve keys reject SignWithContext and VerifyWithContext.
+	ckp, err := CreateCurveKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ckp.SignWithContext(msg, ContextClientAuthNonceV1); !errors.Is(err, ErrInvalidCurveKeyOperation) {
+		t.Fatalf("ckp.SignWithContext = %v, want %v", err, ErrInvalidCurveKeyOperation)
+	}
+	if err := ckp.VerifyWithContext(msg, edSig, ContextClientAuthNonceV1); !errors.Is(err, ErrInvalidCurveKeyOperation) {
+		t.Fatalf("ckp.VerifyWithContext = %v, want %v", err, ErrInvalidCurveKeyOperation)
+	}
+}
+
 func BenchmarkSignAlgorithms(b *testing.B) {
 	msg := []byte("benchmark-nonce-payload")
 	for _, alg := range []Alg{AlgEd25519, AlgMLDSA44, AlgMLDSA65, AlgMLDSA87} {

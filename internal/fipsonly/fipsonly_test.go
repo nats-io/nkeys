@@ -187,6 +187,18 @@ func TestKeyPairLifecycle(t *testing.T) {
 					if err := pkp.Verify(msg, sig); !errors.Is(err, nkeys.ErrInvalidSignature) {
 						t.Fatalf("Verify of a tampered signature = %v, want %v", err, nkeys.ErrInvalidSignature)
 					}
+					if alg.IsPostQuantum() {
+						ctxSig, err := kp.SignWithContext(msg, nkeys.ContextClientAuthNonceV1)
+						if err != nil {
+							t.Fatalf("SignWithContext: %v", err)
+						}
+						if err := pkp.VerifyWithContext(msg, ctxSig, nkeys.ContextClientAuthNonceV1); err != nil {
+							t.Fatalf("VerifyWithContext: %v", err)
+						}
+						if err := pkp.Verify(msg, ctxSig); !errors.Is(err, nkeys.ErrInvalidSignature) {
+							t.Fatalf("Verify(ctxSig) = %v, want %v", err, nkeys.ErrInvalidSignature)
+						}
+					}
 				})
 			}
 		})

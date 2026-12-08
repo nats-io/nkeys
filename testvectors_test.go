@@ -30,11 +30,23 @@ import (
 var updateVectors = flag.Bool("update-vectors", false, "regenerate testvectors/nkeys_pq_vectors.json")
 
 type testVectorFile struct {
-	Version     string        `json:"version"`
-	Description string        `json:"description"`
-	Vectors     []keyVector   `json:"vectors"`
-	XKeyVectors []xkeyVector  `json:"xkey_vectors"`
-	Invalid     []invalidCase `json:"invalid"`
+	Version        string          `json:"version"`
+	Description    string          `json:"description"`
+	Vectors        []keyVector     `json:"vectors"`
+	ContextVectors []contextVector `json:"context_vectors,omitempty"`
+	XKeyVectors    []xkeyVector    `json:"xkey_vectors"`
+	Invalid        []invalidCase   `json:"invalid"`
+}
+
+type contextVector struct {
+	Name          string `json:"name"`
+	Alg           string `json:"alg"`
+	RawSeedHex    string `json:"raw_seed_hex"`
+	PublicKey     string `json:"public_key"`
+	Context       string `json:"context"`
+	MessageHex    string `json:"message_hex"`
+	SignatureMode string `json:"signature_mode"`
+	SignatureHex  string `json:"signature_hex"`
 }
 
 type xkeyVector struct {
@@ -466,6 +478,79 @@ func buildTestVectors(t *testing.T, existingXKeyCTs map[string]string) testVecto
 		),
 	}
 
+	ctxSpecs := []struct {
+		name    string
+		prefix  PrefixByte
+		alg     Alg
+		seedHex string
+		ctx     string
+	}{
+		{
+			name:    "ml-dsa-44-client-auth-nonce",
+			prefix:  PrefixByteUser,
+			alg:     AlgMLDSA44,
+			seedHex: "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+			ctx:     ContextClientAuthNonceV1,
+		},
+		{
+			name:    "ml-dsa-44-leaf-auth-nonce",
+			prefix:  PrefixByteUser,
+			alg:     AlgMLDSA44,
+			seedHex: "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+			ctx:     ContextLeafAuthNonceV1,
+		},
+		{
+			name:    "ml-dsa-65-proxy-auth-nonce",
+			prefix:  PrefixByteUser,
+			alg:     AlgMLDSA65,
+			seedHex: "505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f",
+			ctx:     ContextProxyAuthNonceV1,
+		},
+		{
+			name:    "ml-dsa-87-jwt-v2",
+			prefix:  PrefixByteOperator,
+			alg:     AlgMLDSA87,
+			seedHex: "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f",
+			ctx:     ContextJWTV2,
+		},
+	}
+	for _, cs := range ctxSpecs {
+		rawSeed, err := hex.DecodeString(cs.seedHex)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kp, err := FromRawSeed(cs.prefix, cs.alg, rawSeed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pub, err := kp.PublicKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		params, err := cs.alg.mldsaParams()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sk, err := mldsa.NewPrivateKey(params, rawSeed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sig, err := sk.SignDeterministic(msg, &mldsa.Options{Context: cs.ctx})
+		if err != nil {
+			t.Fatal(err)
+		}
+		vf.ContextVectors = append(vf.ContextVectors, contextVector{
+			Name:          cs.name,
+			Alg:           cs.alg.String(),
+			RawSeedHex:    cs.seedHex,
+			PublicKey:     pub,
+			Context:       cs.ctx,
+			MessageHex:    msgHex,
+			SignatureMode: "deterministic-kat",
+			SignatureHex:  hex.EncodeToString(sig),
+		})
+	}
+
 	return vf
 }
 
@@ -672,6 +757,29 @@ func TestCrossLanguageVectors(t *testing.T) {
 	if len(vf.XKeyVectors) < 2 {
 		t.Fatalf("expected at least 2 xkey_vectors, got %d", len(vf.XKeyVectors))
 	}
+	for _, cv := range vf.ContextVectors {
+		t.Run("context/"+cv.Name, func(t *testing.T) {
+			msg, err := hex.DecodeString(cv.MessageHex)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sig, err := hex.DecodeString(cv.SignatureHex)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pub, err := FromPublicKey(cv.PublicKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := pub.VerifyWithContext(msg, sig, cv.Context); err != nil {
+				t.Fatalf("VerifyWithContext(%q): %v", cv.Context, err)
+			}
+			if err := pub.Verify(msg, sig); !errors.Is(err, ErrInvalidSignature) {
+				t.Fatalf("Verify(empty ctx) = %v, want %v", err, ErrInvalidSignature)
+			}
+		})
+	}
+
 	for _, xv := range vf.XKeyVectors {
 		t.Run("xkey/"+xv.Name, func(t *testing.T) {
 			var alg Alg

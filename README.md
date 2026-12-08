@@ -109,7 +109,24 @@ pq87Op, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA8
 var rawSeed [32]byte
 _, err = io.ReadFull(rand.Reader, rawSeed[:])
 user2, err := nkeys.FromRawSeed(nkeys.PrefixByteUser, nkeys.AlgMLDSA44, rawSeed[:])
+
+// Domain-separated ML-DSA signing (FIPS 204 context strings, 0..255 bytes).
+// Prevents signing-oracle and cross-protocol signature reuse; Ed25519 returns
+// ErrContextNotSupported for non-empty contexts.
+nonceSig, err := user.SignWithContext(nonce, nkeys.ContextClientAuthNonceV1)
+err = pubUser.VerifyWithContext(nonce, nonceSig, nkeys.ContextClientAuthNonceV1)
 ```
+
+### ML-DSA Domain-Separation Context Constants
+
+| Constant | Value | Usage |
+|---|---|---|
+| `ContextClientAuthNonceV1` | `"NATS client auth nonce v1"` | Client `CONNECT.sig` nonce challenge |
+| `ContextLeafAuthNonceV1` | `"NATS leaf auth nonce v1"` | Leafnode `CONNECT.sig` nonce challenge |
+| `ContextProxyAuthNonceV1` | `"NATS proxy auth nonce v1"` | Trusted proxy `CONNECT.proxy_sig` challenge |
+| `ContextJWTV2` | `"NATS jwt v2"` | NATS JWT v2 (`jwt/v2`) ML-DSA signatures |
+| *(internal)* | `"NATS nkeys xkv2 sender"` | `xkv2` (`AlgXWingMLDSA44`) sender authentication |
+| `""` *(empty)* | `""` | Raw `Sign`/`Verify` (application signatures) |
 
 ## Curve Keys / XKeys (`xkv2` and `xkv1`)
 
@@ -164,7 +181,7 @@ PEM/PKIX helpers support `AlgEd25519`, `AlgMLDSA44`, `AlgMLDSA65`, `AlgMLDSA87`,
 - **Default algorithms**: `CreateUser`, `CreateAccount`, `CreateServer`, `CreateCluster`, `CreateOperator`, and `CreatePair` now default to `AlgMLDSA44`; `CreateCurveKeys` and `CreatePair(PrefixByteCurve)` default to `AlgXWingMLDSA44`. Use `CreatePairWithAlg` for classical `AlgEd25519` or `AlgX25519`.
 - **No cross-version XKey interoperability**: `xkv2` (`AlgXWingMLDSA44`) and `xkv1` (`AlgX25519`) keys cannot seal to or open from each other. Services that need to communicate with existing `xkv1` peers must retain or explicitly create an `AlgX25519` curve key alongside `AlgXWingMLDSA44`.
 - **`SealWithRand` on `xkv2`**: Custom `io.Reader` sources are rejected for `AlgXWingMLDSA44` (`ErrCustomEntropyUnsupported`, or `ErrCustomEntropyFIPS` in strict FIPS mode).
-- **`KeyPair` interface**: Added `ID() (string, error)` and `Algorithm() Alg`.
+- **`KeyPair` interface**: Added `ID() (string, error)`, `Algorithm() Alg`, `SignWithContext(input []byte, context string) ([]byte, error)`, and `VerifyWithContext(input []byte, sig []byte, context string) error`.
 - **Explicit `Alg` in low-level encoding & seed functions**:
   - `Encode(prefix PrefixByte, alg Alg, src []byte) ([]byte, error)`
   - `Decode(expectedPrefix PrefixByte, src []byte) (Alg, []byte, error)`

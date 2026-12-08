@@ -257,28 +257,62 @@ func (pair *kp) PrivateKey() ([]byte, error) {
 // Sign will sign the input with KeyPair's private key.
 // For ML-DSA keys, FIPS 204 hedged signing with an empty context is used.
 func (pair *kp) Sign(input []byte) ([]byte, error) {
+	return pair.SignWithContext(input, "")
+}
+
+// SignWithContext signs the input with KeyPair's private key under an explicit
+// FIPS 204 context string (up to 255 bytes). Non-empty contexts are supported
+// only on ML-DSA keys and return ErrContextNotSupported on Ed25519 keys.
+func (pair *kp) SignWithContext(input []byte, context string) ([]byte, error) {
 	if err := pair.ensureLoaded(); err != nil {
 		return nil, err
 	}
+	if len(context) > MaxContextLength {
+		return nil, ErrInvalidContext
+	}
 	if pair.alg == AlgEd25519 {
+		if context != "" {
+			return nil, ErrContextNotSupported
+		}
 		return ed25519.Sign(pair.edSK, input), nil
 	}
-	return pair.mldsaSK.Sign(nil, input, nil)
+	var opts *mldsa.Options
+	if context != "" {
+		opts = &mldsa.Options{Context: context}
+	}
+	return pair.mldsaSK.Sign(nil, input, opts)
 }
 
 // Verify will verify the input against a signature utilizing the public key.
 func (pair *kp) Verify(input []byte, sig []byte) error {
+	return pair.VerifyWithContext(input, sig, "")
+}
+
+// VerifyWithContext verifies the input against a signature under an explicit
+// FIPS 204 context string (up to 255 bytes). Non-empty contexts are supported
+// only on ML-DSA keys and return ErrContextNotSupported on Ed25519 keys.
+func (pair *kp) VerifyWithContext(input []byte, sig []byte, context string) error {
 	if err := pair.ensureLoaded(); err != nil {
 		return err
 	}
+	if len(context) > MaxContextLength {
+		return ErrInvalidContext
+	}
 	if pair.alg == AlgEd25519 {
+		if context != "" {
+			return ErrContextNotSupported
+		}
 		pub := pair.edSK.Public().(ed25519.PublicKey)
 		if !ed25519.Verify(pub, input, sig) {
 			return ErrInvalidSignature
 		}
 		return nil
 	}
-	if err := mldsa.Verify(pair.mldsaSK.PublicKey(), input, sig, nil); err != nil {
+	var opts *mldsa.Options
+	if context != "" {
+		opts = &mldsa.Options{Context: context}
+	}
+	if err := mldsa.Verify(pair.mldsaSK.PublicKey(), input, sig, opts); err != nil {
 		return ErrInvalidSignature
 	}
 	return nil

@@ -26,6 +26,22 @@ import (
 // Version is our current version
 const Version = "0.5.0"
 
+// FIPS 204 ML-DSA domain-separation context strings used across the NATS ecosystem.
+// Using distinct contexts prevents signing-oracle and cross-protocol signature reuse
+// between challenge-response authentication, JWTs, xkv2, and application signatures.
+const (
+	// MaxContextLength is the maximum FIPS 204 ML-DSA context length in bytes.
+	MaxContextLength = 255
+	// ContextClientAuthNonceV1 is the ML-DSA context for NATS client CONNECT nonce challenges.
+	ContextClientAuthNonceV1 = "NATS client auth nonce v1"
+	// ContextLeafAuthNonceV1 is the ML-DSA context for NATS leafnode CONNECT nonce challenges.
+	ContextLeafAuthNonceV1 = "NATS leaf auth nonce v1"
+	// ContextProxyAuthNonceV1 is the ML-DSA context for NATS trusted proxy CONNECT nonce challenges.
+	ContextProxyAuthNonceV1 = "NATS proxy auth nonce v1"
+	// ContextJWTV2 is the ML-DSA context for NATS JWT v2 signatures.
+	ContextJWTV2 = "NATS jwt v2"
+)
+
 // KeyPair provides the central interface to nkeys.
 type KeyPair interface {
 	Seed() ([]byte, error)
@@ -38,8 +54,16 @@ type KeyPair interface {
 	PrivateKey() ([]byte, error)
 	// Sign is only supported on Non CurveKeyPairs
 	Sign(input []byte) ([]byte, error)
+	// SignWithContext signs input under an explicit FIPS 204 context string (0..255 bytes).
+	// An empty context is equivalent to Sign. Non-empty contexts are supported only on ML-DSA
+	// keys and return ErrContextNotSupported on Ed25519 keys.
+	SignWithContext(input []byte, context string) ([]byte, error)
 	// Verify is only supported on Non CurveKeyPairs
 	Verify(input []byte, sig []byte) error
+	// VerifyWithContext verifies sig over input under an explicit FIPS 204 context string (0..255 bytes).
+	// An empty context is equivalent to Verify. Non-empty contexts are supported only on ML-DSA
+	// keys and return ErrContextNotSupported on Ed25519 keys.
+	VerifyWithContext(input []byte, sig []byte, context string) error
 	// Wipe clears owned secret buffers (best effort; expanded standard-library keys are
 	// released for GC) and invalidates the KeyPair. Callers must finish all other operations
 	// on this KeyPair before calling Wipe.
