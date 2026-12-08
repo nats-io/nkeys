@@ -128,6 +128,28 @@ func (a Alg) IsPostQuantum() bool {
 	return a.isMLDSA() || a == AlgXWingMLDSA44
 }
 
+// signatureAlgorithms lists, in Alg order, the algorithms whose keys can sign
+// and verify. Curve (encryption) algorithms are not included.
+var signatureAlgorithms = []Alg{AlgEd25519, AlgMLDSA44, AlgMLDSA65, AlgMLDSA87}
+
+// SignatureAlgorithms returns the algorithms nkeys can sign and verify with:
+// Ed25519 and ML-DSA-44/65/87. Callers can use it to decide which algorithms a
+// token format accepts without hard-coding them. The returned slice is a copy.
+func SignatureAlgorithms() []Alg {
+	return append([]Alg(nil), signatureAlgorithms...)
+}
+
+// CanVerify reports whether keys of algorithm a can sign and verify
+// signatures. It is false for curve algorithms and AlgUnknown.
+func (a Alg) CanVerify() bool {
+	for _, s := range signatureAlgorithms {
+		if a == s {
+			return true
+		}
+	}
+	return false
+}
+
 func (a Alg) isMLDSA() bool {
 	return a == AlgMLDSA44 || a == AlgMLDSA65 || a == AlgMLDSA87
 }

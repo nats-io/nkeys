@@ -58,6 +58,7 @@ Post-quantum public keys are several kilobytes long, which is too large for comp
   - `IsValidID` and role-specific validators (`IsValidUserID`, `IsValidAccountID`, `IsValidServerID`, `IsValidClusterID`, `IsValidOperatorID`, `IsValidCurveID`) accept classical public keys and PQ hash IDs, and reject full PQ public keys.
   - `MatchPublicKeyToID(pub, id)` verifies that a full public key corresponds to a given canonical ID.
   - `Algorithm(src)` inspects any encoded seed, private key, public key, or ID and returns its `Alg` (with `Alg.IsPostQuantum()` to distinguish post-quantum from classical algorithms).
+  - `SignatureAlgorithms()` lists the algorithms nkeys can sign and verify with (Ed25519, ML-DSA-44/65/87), and `Alg.CanVerify()` reports whether an `Alg` is one of them. Curve algorithms are excluded.
   - `Inspect(src)` classifies any encoded seed, public key, canonical ID, or private key in a single decode, returning its `Kind`, `Role`, and `Alg` (plus `Info.IsID()` and `Info.IsPostQuantum()`).
 
 ## Installation
