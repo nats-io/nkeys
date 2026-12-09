@@ -435,3 +435,65 @@ func TestNKSealOpenErrors(t *testing.T) {
 		})
 	}
 }
+
+// TestNKSealOpenFIPS runs nk in Go's strict FIPS 140-3 mode: X-Wing keys can
+// be created, sealed to and opened, while X25519 is refused, whether nk
+// creates the key or is given one made outside FIPS mode.
+func TestNKSealOpenFIPS(t *testing.T) {
+	bin := buildNK(t)
+	dir := t.TempDir()
+	fips := func(args ...string) ([]byte, error) {
+		cmd := exec.Command(bin, args...)
+		cmd.Env = append(os.Environ(), "GODEBUG=fips140=only")
+		return cmd.CombinedOutput()
+	}
+	plain := []byte("fips140=only nk payload\x00\xff")
+	plainFile := filepath.Join(dir, "plain")
+	if err := os.WriteFile(plainFile, plain, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// x-wing keys made by nk in fips mode
+	var seeds, pubs [2]string
+	for i, name := range []string{"sender", "recipient"} {
+		seed, err := fips("-gen", "curve", "-alg", "xwing-ml-dsa-44")
+		if err != nil {
+			t.Fatalf("-gen curve -alg xwing-ml-dsa-44: %v\n%s", err, seed)
+		}
+		seeds[i] = filepath.Join(dir, name+".seed")
+		if err := os.WriteFile(seeds[i], seed, 0600); err != nil {
+			t.Fatal(err)
+		}
+		pub, err := fips("-inkey", seeds[i], "-pubout")
+		if err != nil {
+			t.Fatalf("-pubout: %v\n%s", err, pub)
+		}
+		pubs[i] = filepath.Join(dir, name+".pub")
+		if err := os.WriteFile(pubs[i], pub, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctFile := filepath.Join(dir, "ct")
+	if out, err := fips("-seal", plainFile, "-out", ctFile, "-inkey", seeds[0], "-peerkey", pubs[1]); err != nil {
+		t.Fatalf("-seal: %v\n%s", err, out)
+	}
+	if ct, _ := os.ReadFile(ctFile); !bytes.HasPrefix(ct, []byte("xkv2")) {
+		t.Fatalf("ciphertext is not xkv2")
+	}
+	gotFile := filepath.Join(dir, "got")
+	if out, err := fips("-open", ctFile, "-out", gotFile, "-inkey", seeds[1], "-peerkey", pubs[0]); err != nil {
+		t.Fatalf("-open: %v\n%s", err, out)
+	}
+	if got, _ := os.ReadFile(gotFile); !bytes.Equal(got, plain) {
+		t.Fatalf("-open = %q, want %q", got, plain)
+	}
+
+	// x25519 is refused: nk creating one, and nk given one made outside fips mode
+	if out, err := fips("-gen", "curve", "-alg", "x25519"); err == nil || !strings.Contains(string(out), "X25519 is not allowed in FIPS 140-only mode") {
+		t.Fatalf("-gen curve -alg x25519 in fips mode: %v\n%s", err, out)
+	}
+	_, xSeed, xPub := writeCurveKey(t, dir, "x25519", nkeys.AlgX25519)
+	if out, err := fips("-seal", plainFile, "-out", filepath.Join(dir, "x-ct"), "-inkey", xSeed, "-peerkey", xPub); err == nil || !strings.Contains(string(out), "X25519 is not allowed in FIPS 140-only mode") {
+		t.Fatalf("-seal with x25519 in fips mode: %v\n%s", err, out)
+	}
+}
