@@ -63,7 +63,7 @@ jobs:
         # You can see the individual values in the "Set up Go" output, collapsed inside a "go env" group at the end.
 
       - name: Install staticcheck
-        uses: dominikh/staticcheck-action@v1.3.1
+        uses: dominikh/staticcheck-action@v1.4.1
         with:
           version: "latest"
           install-go: false
@@ -82,6 +82,7 @@ jobs:
           go vet ./...
           misspell -error -locale US .
           misspell -error -locale US ./nk
+          misspell -error -locale US ./internal/fipsonly
           staticcheck ./...
           out="$(go list -m -retracted -f '{{if .Retracted}}{{.Path}} is retracted{{end}}' all)"
           if [ -n "$out" ]; then
@@ -94,7 +95,7 @@ jobs:
       - name: Run Basic Tests
         id: tests
         run: |
-          go test -v -vet=off --race --failfast
+          go test -v -vet=off --race --failfast . ./nk
 
       - name: Run FIPS 140-3 Only-Mode Tests
         id: fips-tests
