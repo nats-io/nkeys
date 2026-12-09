@@ -43,8 +43,12 @@ func usage() {
     -alg <alg>            Algorithm for -gen: [ed25519|ml-dsa-44|ml-dsa-65|ml-dsa-87|x25519|xwing-ml-dsa-44] (default ed25519; x25519 for curve)
     -sign <file>          Sign <file> with -inkey <keyfile>
     -verify <file>        Verify <file> with -inkey <keyfile> or -pubin <public> and -sigfile <file>
+    -seal <file>          Encrypt <file> to -out <file> from -inkey <sender curve seed> to -peerkey <recipient curve public key>
+    -open <file>          Decrypt <file> to -out <file> with -inkey <recipient curve seed> from -peerkey <sender curve public key>
+    -out <file>           Output file for -seal and -open
     -inkey <file>         Input seed file
     -pubin <file>         Input public key file
+    -peerkey <file>       Other party's public curve key for -seal and -open
     -sigfile <file>       Signature file
     -pubout               Output public key
     -idout                Output canonical key ID
@@ -59,11 +63,16 @@ func main() {
 	var entropy = flag.String("e", "", "Entropy file, e.g. /dev/urandom")
 	var keyFile = flag.String("inkey", "", "Input seed file")
 	var pubFile = flag.String("pubin", "", "Input public key file")
+	var peerFile = flag.String("peerkey", "", "Other party's public curve key file for -seal and -open")
 
 	var signFile = flag.String("sign", "", "Sign <file> with -inkey <keyfile>")
 	var sigFile = flag.String("sigfile", "", "Signature file")
 
 	var verifyFile = flag.String("verify", "", "Verify <file> with -inkey <keyfile> or -pubin <public> and -sigfile <file>")
+
+	var sealFile = flag.String("seal", "", "Encrypt <file> to -out <file> from -inkey <sender curve seed> to -peerkey <recipient curve public key>")
+	var openFile = flag.String("open", "", "Decrypt <file> to -out <file> with -inkey <recipient curve seed> from -peerkey <sender curve public key>")
+	var outFile = flag.String("out", "", "Output file for -seal and -open")
 
 	var keyType = flag.String("gen", "", "Generate key for <type>, e.g. nk -gen user")
 	var algName = flag.String("alg", "", "Algorithm for -gen: [ed25519|ml-dsa-44|ml-dsa-65|ml-dsa-87|x25519|xwing-ml-dsa-44] (defaults to ed25519/x25519)")
@@ -159,6 +168,18 @@ func main() {
 	// Verify
 	if *verifyFile != "" {
 		verify(*verifyFile, *keyFile, *pubFile, *sigFile)
+		return
+	}
+
+	// Seal
+	if *sealFile != "" {
+		seal(*sealFile, *outFile, *keyFile, *peerFile)
+		return
+	}
+
+	// Open
+	if *openFile != "" {
+		open(*openFile, *outFile, *keyFile, *peerFile)
 		return
 	}
 
@@ -311,6 +332,68 @@ func verify(fname, keyFile, pubFile, sigFile string) {
 		log.Fatal(err)
 	}
 	log.Printf("Verified OK")
+}
+
+// curvePair loads the local curve key pair and the peer's public key for -seal and -open.
+func curvePair(op, keyFile, peerFile, local, peer string) (nkeys.KeyPair, string) {
+	if keyFile == "" || peerFile == "" {
+		log.Fatalf("%s requires the %s curve seed via -inkey and the %s public curve key via -peerkey", op, local, peer)
+	}
+	seed := readSeedFile(keyFile)
+	defer wipeSlice(seed)
+	kp, err := nkeys.FromSeed(seed)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if alg := kp.Algorithm(); alg != nkeys.AlgX25519 && alg != nkeys.AlgXWingMLDSA44 {
+		kp.Wipe()
+		log.Fatalf("%s requires a curve seed, got %s", op, alg)
+	}
+	return kp, string(readPublicKeyFile(peerFile))
+}
+
+// seal writes the raw ciphertext to outFile. The ciphertext is binary, so it is
+// written to a file rather than stdout, where a shell could alter it.
+func seal(fname, outFile, keyFile, peerFile string) {
+	if outFile == "" {
+		log.Fatal("Seal requires -out <file>")
+	}
+	kp, recipient := curvePair("Seal", keyFile, peerFile, "sender", "recipient")
+	defer kp.Wipe()
+
+	content, err := os.ReadFile(fname)
+	if err != nil {
+		log.Fatal(err)
+	}
+	ct, err := kp.Seal(content, recipient)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := os.WriteFile(outFile, ct, 0600); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// open reads a raw ciphertext written by -seal and writes the plaintext to
+// outFile unchanged.
+func open(fname, outFile, keyFile, peerFile string) {
+	if outFile == "" {
+		log.Fatal("Open requires -out <file>")
+	}
+	kp, sender := curvePair("Open", keyFile, peerFile, "recipient", "sender")
+	defer kp.Wipe()
+
+	ct, err := os.ReadFile(fname)
+	if err != nil {
+		log.Fatal(err)
+	}
+	pt, err := kp.Open(ct, sender)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := os.WriteFile(outFile, pt, 0600); err != nil {
+		log.Fatal(err)
+	}
 }
 
 func preForType(keyType string) nkeys.PrefixByte {

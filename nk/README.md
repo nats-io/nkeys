@@ -5,12 +5,12 @@
 ## SYNOPSIS
 
 ```bash
-nk [-v] [-gen type] [-alg alg] [-sign file] [-verify file] [-sigfile sig] [-inkey keyfile] [-pubin keyfile] [-pubout] [-idout] [-pem] [-e entropy] [-pre vanity] [-maxpre N]
+nk [-v] [-gen type] [-alg alg] [-sign file] [-verify file] [-sigfile sig] [-seal file] [-open file] [-out file] [-inkey keyfile] [-pubin keyfile] [-peerkey keyfile] [-pubout] [-idout] [-pem] [-e entropy] [-pre vanity] [-maxpre N]
 ```
 
 ## DESCRIPTION
 
-The `nk` utility program generates post-quantum (`ML-DSA`, `X-Wing + ML-DSA-44`) and classical (`Ed25519`, `X25519`) NKeys, derives canonical key IDs, public keys, and standard PKIX/PKCS#8 PEM encodings, and signs or verifies files.
+The `nk` utility program generates post-quantum (`ML-DSA`, `X-Wing + ML-DSA-44`) and classical (`Ed25519`, `X25519`) NKeys, derives canonical key IDs, public keys, and standard PKIX/PKCS#8 PEM encodings, signs or verifies files, and encrypts or decrypts files with curve keys.
 
 ## COMMAND OPTIONS
 
@@ -36,13 +36,29 @@ Sign the contents of `file` and print the URL-safe raw Base64 signature. Require
 
 Verify `file` against the signature in `sig`. Requires `-inkey` or `-pubin`.
 
+`-seal file`
+
+Encrypt the contents of `file` to a recipient and write the raw ciphertext to the file named by `-out`. Requires `-inkey` with the sender's curve seed and `-peerkey` with the recipient's full public curve key. Both keys must use the same algorithm: `xwing-ml-dsa-44` keys produce an `xkv2` ciphertext and `x25519` keys an `xkv1` ciphertext.
+
+`-open file`
+
+Decrypt a raw ciphertext written by `-seal` and write the plaintext, unchanged, to the file named by `-out`. Requires `-inkey` with the recipient's curve seed and `-peerkey` with the sender's full public curve key. Fails if the ciphertext was changed or was not sealed by that sender.
+
+`-out file`
+
+Output file for `-seal` and `-open`, required by both. Ciphertexts are binary and are not encoded, so they are written to a file rather than standard output, where a shell could alter them.
+
 `-inkey file`
 
-Input seed file (used with `-sign`, `-verify`, `-pubout`, `-idout`, or `-pem`).
+Input seed file (used with `-sign`, `-verify`, `-seal`, `-open`, `-pubout`, `-idout`, or `-pem`).
 
 `-pubin file`
 
 Input full public key file (used with `-verify`, `-idout`, or `-pem`).
+
+`-peerkey file`
+
+The other party's full public curve key, as in OpenSSL's `pkeyutl -peerkey`: the recipient's key for `-seal`, the sender's key for `-open`.
 
 `-pubout`
 
@@ -134,6 +150,23 @@ Verified OK
 
 > nk -verify some.txt -sigfile some.sig -pubin user.pub
 Verified OK
+```
+
+### Encrypt and Decrypt a File
+
+```bash
+> nk -gen curve > alice.seed
+> nk -inkey alice.seed -pubout > alice.pub
+> nk -gen curve > bob.seed
+> nk -inkey bob.seed -pubout > bob.pub
+
+> echo "Hello Bob!" > some.txt
+
+> nk -seal some.txt -out some.xk -inkey alice.seed -peerkey bob.pub
+
+> nk -open some.xk -out some.out -inkey bob.seed -peerkey alice.pub
+> cat some.out
+Hello Bob!
 ```
 
 ### Generate a Vanity Key ID
