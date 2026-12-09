@@ -281,3 +281,157 @@ func TestNKCurveEdgeCasesAndEntropy(t *testing.T) {
 		t.Fatalf("expected underlying entropy error, got misleading message:\n%s", out)
 	}
 }
+
+// writeCurveKey creates a curve key pair with alg and writes its seed and public key to dir.
+func writeCurveKey(t *testing.T, dir, name string, alg nkeys.Alg) (kp nkeys.KeyPair, seedFile, pubFile string) {
+	t.Helper()
+	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteCurve, alg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed, err := kp.Seed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := kp.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedFile = filepath.Join(dir, name+".seed")
+	pubFile = filepath.Join(dir, name+".pub")
+	if err := os.WriteFile(seedFile, seed, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pubFile, []byte(pub), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return kp, seedFile, pubFile
+}
+
+func TestNKSealOpen(t *testing.T) {
+	bin := buildNK(t)
+	// binary content with a trailing newline, which -open must write back unchanged
+	plain := append([]byte("hello post-quantum nk\x00\xff"), '\n')
+
+	for _, alg := range []nkeys.Alg{nkeys.AlgXWingMLDSA44, nkeys.AlgX25519} {
+		t.Run(alg.String(), func(t *testing.T) {
+			dir := t.TempDir()
+			sender, senderSeed, senderPub := writeCurveKey(t, dir, "sender", alg)
+			recipient, recipientSeed, recipientPub := writeCurveKey(t, dir, "recipient", alg)
+			_, _, otherPub := writeCurveKey(t, dir, "other", alg)
+
+			plainFile := filepath.Join(dir, "plain")
+			if err := os.WriteFile(plainFile, plain, 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			// nk -seal, then nk -open: raw bytes in files, nothing on stdout
+			ctFile := filepath.Join(dir, "ct")
+			if out, err := exec.Command(bin, "-seal", plainFile, "-out", ctFile, "-inkey", senderSeed, "-peerkey", recipientPub).CombinedOutput(); err != nil || len(out) != 0 {
+				t.Fatalf("-seal: %v, output %q", err, out)
+			}
+			gotFile := filepath.Join(dir, "got")
+			if out, err := exec.Command(bin, "-open", ctFile, "-out", gotFile, "-inkey", recipientSeed, "-peerkey", senderPub).CombinedOutput(); err != nil || len(out) != 0 {
+				t.Fatalf("-open: %v, output %q", err, out)
+			}
+			if got, _ := os.ReadFile(gotFile); !bytes.Equal(got, plain) {
+				t.Fatalf("-open = %q, want %q", got, plain)
+			}
+
+			// what nk seals, the library opens: the file is the raw ciphertext
+			ct, err := os.ReadFile(ctFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantVersion := "xkv2"
+			if alg == nkeys.AlgX25519 {
+				wantVersion = "xkv1"
+			}
+			if !bytes.HasPrefix(ct, []byte(wantVersion)) {
+				t.Fatalf("ciphertext starts %q, want %q", ct[:4], wantVersion)
+			}
+			senderPubKey, _ := sender.PublicKey()
+			if pt, err := recipient.Open(ct, senderPubKey); err != nil || !bytes.Equal(pt, plain) {
+				t.Fatalf("library Open of nk ciphertext = %q, %v", pt, err)
+			}
+
+			// what the library seals, nk opens
+			recipientPubKey, _ := recipient.PublicKey()
+			libCT, err := sender.Seal(plain, recipientPubKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			libFile := filepath.Join(dir, "lib-ct")
+			if err := os.WriteFile(libFile, libCT, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := exec.Command(bin, "-open", libFile, "-out", gotFile, "-inkey", recipientSeed, "-peerkey", senderPub).CombinedOutput(); err != nil {
+				t.Fatalf("-open of library ciphertext: %v %q", err, out)
+			}
+			if got, _ := os.ReadFile(gotFile); !bytes.Equal(got, plain) {
+				t.Fatalf("-open of library ciphertext = %q, want %q", got, plain)
+			}
+
+			// a ciphertext that was changed, or that claims another sender, does not open
+			tampered := append([]byte{}, ct...)
+			tampered[len(tampered)-1] ^= 1
+			tamperedFile := filepath.Join(dir, "tampered")
+			if err := os.WriteFile(tamperedFile, tampered, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := exec.Command(bin, "-open", tamperedFile, "-out", gotFile, "-inkey", recipientSeed, "-peerkey", senderPub).CombinedOutput(); err == nil {
+				t.Fatalf("-open of tampered ciphertext succeeded: %q", out)
+			}
+			if out, err := exec.Command(bin, "-open", ctFile, "-out", gotFile, "-inkey", recipientSeed, "-peerkey", otherPub).CombinedOutput(); err == nil {
+				t.Fatalf("-open with the wrong sender succeeded: %q", out)
+			}
+		})
+	}
+}
+
+func TestNKSealOpenErrors(t *testing.T) {
+	bin := buildNK(t)
+	dir := t.TempDir()
+	plainFile := filepath.Join(dir, "plain")
+	if err := os.WriteFile(plainFile, []byte("hello"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, xwSeed, xwPub := writeCurveKey(t, dir, "xwing", nkeys.AlgXWingMLDSA44)
+	_, _, x25519Pub := writeCurveKey(t, dir, "x25519", nkeys.AlgX25519)
+	outFile := filepath.Join(dir, "out")
+
+	user, err := nkeys.CreateUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	userSeed, _ := user.Seed()
+	userSeedFile := filepath.Join(dir, "user.seed")
+	if err := os.WriteFile(userSeedFile, userSeed, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"seal without -out", []string{"-seal", plainFile, "-inkey", xwSeed, "-peerkey", xwPub}, "Seal requires -out <file>"},
+		{"open without -out", []string{"-open", plainFile, "-inkey", xwSeed, "-peerkey", xwPub}, "Open requires -out <file>"},
+		{"seal without -peerkey", []string{"-seal", plainFile, "-out", outFile, "-inkey", xwSeed}, "requires the sender curve seed via -inkey and the recipient public curve key via -peerkey"},
+		{"open without -inkey", []string{"-open", plainFile, "-out", outFile, "-peerkey", xwPub}, "requires the recipient curve seed via -inkey and the sender public curve key via -peerkey"},
+		{"seal with a signing seed", []string{"-seal", plainFile, "-out", outFile, "-inkey", userSeedFile, "-peerkey", xwPub}, "Seal requires a curve seed"},
+		{"seal across envelopes", []string{"-seal", plainFile, "-out", outFile, "-inkey", xwSeed, "-peerkey", x25519Pub}, ""},
+		{"open a file that is not a ciphertext", []string{"-open", plainFile, "-out", outFile, "-inkey", xwSeed, "-peerkey", xwPub}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := exec.Command(bin, tc.args...).CombinedOutput()
+			if err == nil {
+				t.Fatalf("nk %v succeeded:\n%s", tc.args, out)
+			}
+			if tc.want != "" && !strings.Contains(string(out), tc.want) {
+				t.Fatalf("nk %v: got %q, want it to contain %q", tc.args, out, tc.want)
+			}
+		})
+	}
+}
