@@ -64,6 +64,12 @@ func TestRejectSmallOrderPublicKeys(t *testing.T) {
 			if validator.valid(public) {
 				t.Fatalf("small order encoding %d with prefix %s passed typed validation", encoding, validator.prefix)
 			}
+			if IsValidID(public) {
+				t.Fatalf("small order encoding %d with prefix %s passed IsValidID", encoding, validator.prefix)
+			}
+			if err := MatchPublicKeyToID(public, public); err == nil {
+				t.Fatalf("small order encoding %d with prefix %s passed MatchPublicKeyToID", encoding, validator.prefix)
+			}
 			if _, err := FromPublicKey(public); err != ErrInvalidPublicKey {
 				t.Fatalf("small order encoding %d with prefix %s: expected %v, got %v", encoding, validator.prefix, ErrInvalidPublicKey, err)
 			}
