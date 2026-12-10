@@ -414,4 +414,24 @@ func TestFromPEMKeepsX509Cause(t *testing.T) {
 	if !strings.Contains(err.Error(), x509PubErr.Error()) {
 		t.Fatalf("FromPublicKeyPEM(bad DER) = %q, want it to include %q", err, x509PubErr)
 	}
+
+	// ML-DSA PEMs rejected for PrefixByteCurve
+	mldsaKP, err := CreateUser(AlgMLDSA44)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mldsaPubPEM, err := PublicKeyPEM(mldsaKP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := FromPublicKeyPEM(PrefixByteCurve, mldsaPubPEM); !errors.Is(err, ErrIncompatibleKey) {
+		t.Fatalf("FromPublicKeyPEM(Curve, ML-DSA) = %v, want %v", err, ErrIncompatibleKey)
+	}
+	mldsaPrivPEM, err := PrivateKeyPEM(mldsaKP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := FromPrivateKeyPEM(PrefixByteCurve, mldsaPrivPEM); !errors.Is(err, ErrIncompatibleKey) {
+		t.Fatalf("FromPrivateKeyPEM(Curve, ML-DSA) = %v, want %v", err, ErrIncompatibleKey)
+	}
 }

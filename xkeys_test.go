@@ -925,4 +925,21 @@ func TestCurveErrorPaths(t *testing.T) {
 	if _, err := v2.Open(ct2, "bad-sender"); !errors.Is(err, ErrInvalidSender) {
 		t.Fatalf("v2 Open(bad sender) = %v, want %v", err, ErrInvalidSender)
 	}
+
+	// x25519SharedBoxKey rejects non-32-byte peer key
+	var boxKey [curveKeyLen]byte
+	if err := v1.(*ckp).x25519SharedBoxKey(&boxKey, []byte("short")); err == nil {
+		t.Fatal("expected error for short peer key in x25519SharedBoxKey")
+	}
+
+	// CreateCurveKeysWithRand with explicit crypto/rand.Reader
+	for _, alg := range []Alg{AlgX25519, AlgXWingMLDSA44} {
+		ck, err := CreateCurveKeysWithRand(alg, rand.Reader)
+		if err != nil {
+			t.Fatalf("CreateCurveKeysWithRand(%s, rand.Reader): %v", alg, err)
+		}
+		if ck.Algorithm() != alg {
+			t.Fatalf("Algorithm() = %v, want %v", ck.Algorithm(), alg)
+		}
+	}
 }

@@ -16,6 +16,7 @@ package nkeys
 import (
 	"bytes"
 	"crypto/mldsa"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base32"
@@ -1159,6 +1160,44 @@ func BenchmarkSignAlgorithms(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+func TestHeaderAndRandEdgeCases(t *testing.T) {
+	// CreatePairWithRand with explicit crypto/rand.Reader for Ed25519
+	edKP, err := CreatePairWithRand(PrefixByteUser, AlgEd25519, rand.Reader)
+	if err != nil {
+		t.Fatalf("CreatePairWithRand(Ed25519, rand.Reader): %v", err)
+	}
+	if edKP.Algorithm() != AlgEd25519 {
+		t.Fatalf("Algorithm() = %v, want %v", edKP.Algorithm(), AlgEd25519)
+	}
+
+	// Internal header/ID validation edge cases
+	if _, err := encodeHeader(PrefixBytePrivate, AlgMLDSA44, true); !errors.Is(err, ErrInvalidPrivateKey) {
+		t.Fatalf("encodeHeader(Private, MLDSA44, isID=true) = %v, want %v", err, ErrInvalidPrivateKey)
+	}
+	if _, err := hashPublicKeyID(PrefixByteUser, AlgEd25519, make([]byte, 32)); !errors.Is(err, ErrInvalidAlgorithm) {
+		t.Fatalf("hashPublicKeyID(Ed25519) = %v, want %v", err, ErrInvalidAlgorithm)
+	}
+	idHdr, err := encodeHeader(PrefixByteUser, AlgMLDSA44, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shortPQID := string(encodeRaw(idHdr, make([]byte, 16)))
+	if _, _, _, err := decodeID(shortPQID); !errors.Is(err, ErrInvalidID) {
+		t.Fatalf("decodeID(short PQ ID) = %v, want %v", err, ErrInvalidID)
+	}
+	if IsValidUserID(shortPQID) {
+		t.Fatal("IsValidUserID accepted truncated PQ ID digest")
+	}
+	pubHdr, err := encodeHeader(PrefixByteUser, AlgMLDSA44, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonIDDigest := string(encodeRaw(pubHdr, make([]byte, 32)))
+	if _, _, _, err := decodeID(nonIDDigest); !errors.Is(err, ErrInvalidID) {
+		t.Fatalf("decodeID(isID=false 32B) = %v, want %v", err, ErrInvalidID)
 	}
 }
 
