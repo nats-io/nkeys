@@ -23,8 +23,11 @@ import (
 	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -368,5 +371,47 @@ func TestInteropErrors(t *testing.T) {
 	smallOrderPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: smallOrderDER})
 	if _, err := FromPublicKeyPEM(PrefixByteUser, smallOrderPEM); !errors.Is(err, ErrInvalidPublicKey) {
 		t.Fatalf("FromPublicKeyPEM(small-order Ed25519) = %v, want %v", err, ErrInvalidPublicKey)
+	}
+}
+
+func TestFromPEMKeepsX509Cause(t *testing.T) {
+	// An ML-DSA-44 PKCS#8 key in the RFC 9881 "both" form (seed and expanded key),
+	// which OpenSSL's genpkey writes by default and crypto/x509 refuses.
+	inner, err := asn1.Marshal(struct{ Seed, Expanded []byte }{make([]byte, 32), make([]byte, 2560)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := asn1.Marshal(struct {
+		Version    int
+		Algorithm  pkix.AlgorithmIdentifier
+		PrivateKey []byte
+	}{0, pkix.AlgorithmIdentifier{Algorithm: asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 17}}, inner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, x509Err := x509.ParsePKCS8PrivateKey(der)
+	if x509Err == nil {
+		t.Fatal("crypto/x509 accepted the both form")
+	}
+	privPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+	_, err = FromPrivateKeyPEM(PrefixByteUser, privPEM)
+	if !errors.Is(err, ErrInvalidPrivateKey) {
+		t.Fatalf("FromPrivateKeyPEM(both form) = %v, want %v", err, ErrInvalidPrivateKey)
+	}
+	if !strings.Contains(err.Error(), x509Err.Error()) {
+		t.Fatalf("FromPrivateKeyPEM(both form) = %q, want it to include %q", err, x509Err)
+	}
+
+	badDER := []byte{1, 2, 3}
+	_, x509PubErr := x509.ParsePKIXPublicKey(badDER)
+	if x509PubErr == nil {
+		t.Fatal("crypto/x509 accepted bad DER")
+	}
+	_, err = FromPublicKeyPEM(PrefixByteUser, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: badDER}))
+	if !errors.Is(err, ErrInvalidPublicKey) {
+		t.Fatalf("FromPublicKeyPEM(bad DER) = %v, want %v", err, ErrInvalidPublicKey)
+	}
+	if !strings.Contains(err.Error(), x509PubErr.Error()) {
+		t.Fatalf("FromPublicKeyPEM(bad DER) = %q, want it to include %q", err, x509PubErr)
 	}
 }
