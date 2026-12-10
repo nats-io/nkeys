@@ -1,22 +1,22 @@
 # Upgrading to `github.com/nats-io/nkeys` v1.0.0
 
-This guide is for developers and coding agents upgrading Go repositories from `github.com/nats-io/nkeys` `v0.4.x` or `v0.5.0` to `v1.0.0`.
+This guide is for developers and coding agents upgrading Go repositories from `github.com/nats-io/nkeys` `v0.4.x` or `v0.5.x` to `v1.0.0`.
 
 ## Summary of Breaking Changes in v1.0.0
 
 1. **Explicit `Alg` parameter on all key constructors and raw encoders**: No constructor silently chooses a default algorithm anymore. Every `Create*`, `FromRawSeed`, `Encode`, and `EncodeSeed` call now takes an explicit `nkeys.Alg`.
-2. **All temporary `v0.5.0` `*WithAlg` functions removed**: Consolidated directly into the primary functions (`CreatePair`, `CreatePairWithRand`, `FromRawSeed`, `Encode`, `EncodeSeed`, `Decode`, `DecodeSeed`).
+2. **All temporary `v0.5.x` `*WithAlg` functions removed**: Consolidated directly into the primary functions (`CreatePair`, `CreatePairWithRand`, `FromRawSeed`, `Encode`, `EncodeSeed`, `Decode`, `DecodeSeed`).
 3. **Low-level `Decode` and `DecodeSeed` return `Alg`**:
    - `Decode(expectedPrefix PrefixByte, src []byte) (Alg, []byte, error)`
    - `DecodeSeed(src []byte) (PrefixByte, Alg, []byte, error)`
 4. **`AlgUnknown` is now the zero value (`0`)**: An uninitialized `nkeys.Alg` (for example in an options struct) fails loudly with `ErrInvalidAlgorithm` instead of silently generating an Ed25519 key. Always use the named constants (`nkeys.AlgEd25519`, `nkeys.AlgMLDSA44`, `nkeys.AlgMLDSA65`, `nkeys.AlgMLDSA87`, `nkeys.AlgX25519`, `nkeys.AlgXWingMLDSA44`), never numeric literals.
 5. **`nk` CLI defaults switched to post-quantum**: `nk -gen <role>` defaults to `ml-dsa-44` for signing roles and `xwing-ml-dsa-44` for `curve` (pass `-alg ed25519` or `-alg x25519` to keep legacy classical output in scripts).
 6. **New helper**: `ParseAlg(s string) (Alg, error)` parses canonical `Alg.String()` names (case-insensitively, trimmed) into an `Alg`.
-7. **Unchanged APIs**: `FromSeed`, `FromCurveSeed`, `FromPublicKey`, `FromPublicKeyPEM`, `FromPrivateKeyPEM`, `PublicKeyPEM`, `PrivateKeyPEM`, `CryptoPublicKey`, `CryptoSigner`, `Inspect`, `Algorithm`, `Prefix`, `SignatureAlgorithms`, `IDFromPublicKey`, `MatchPublicKeyToID`, `IsValid*`, `CompatibleKeyPair`, `ParseDecorated*`, `KeyPair` interface (unchanged since `v0.5.0`), and `Context*` constants are unchanged — they auto-detect the algorithm from the wire format.
+7. **Unchanged APIs**: `FromSeed`, `FromCurveSeed`, `FromPublicKey`, `FromPublicKeyPEM`, `FromPrivateKeyPEM`, `PublicKeyPEM`, `PrivateKeyPEM`, `CryptoPublicKey`, `CryptoSigner`, `Inspect`, `Algorithm`, `Prefix`, `SignatureAlgorithms`, `IDFromPublicKey`, `MatchPublicKeyToID`, `IsValid*`, `CompatibleKeyPair`, `ParseDecorated*`, `KeyPair` interface (unchanged since `v0.5.x`), and auth nonce `Context*` constants (`ContextClientAuthNonceV1`, `ContextLeafAuthNonceV1`, `ContextProxyAuthNonceV1`) are unchanged — they auto-detect the algorithm from the wire format. *(Note: `ContextJWTV2` from the retracted `v0.5.0` was removed in `v0.5.1`; RFC 9964 ML-DSA JWTs use empty context `""` via `Sign`/`Verify`.)*
 
-## Full Signature Mapping (`<= v0.5.0` -> `v1.0.0`)
+## Full Signature Mapping (`<= v0.5.x` -> `v1.0.0`)
 
-| `<= v0.5.0` | `v1.0.0` |
+| `<= v0.5.x` | `v1.0.0` |
 | --- | --- |
 | `CreateUser()` | `CreateUser(alg Alg)` |
 | `CreateAccount()` | `CreateAccount(alg Alg)` |
@@ -58,7 +58,7 @@ go get github.com/nats-io/nkeys@v1.0.0
 
 Then run the deterministic `gofmt -r` rules below. **Order matters**: `PrefixByteCurve` rules must run **before** the generic `PrefixByte` rules so `PrefixByteCurve` gets a curve algorithm (`AlgX25519` / `AlgXWingMLDSA44`) instead of a signing algorithm (`AlgEd25519` / `AlgMLDSA44`).
 
-### Option A: Preserve Classical Defaults (`AlgEd25519` / `AlgX25519`) and Consolidate `v0.5.0` `*WithAlg`
+### Option A: Preserve Classical Defaults (`AlgEd25519` / `AlgX25519`) and Consolidate `v0.5.x` `*WithAlg`
 
 ```bash
 for rule in \
@@ -99,11 +99,11 @@ Run the same loop, replacing `nkeys.AlgEd25519` with `nkeys.AlgMLDSA44` and `nke
 
 After running `gofmt -r`, run `go test -run=^$ ./...` and inspect every remaining compile error and edge case below:
 
-1. **`Decode` and `DecodeSeed` return arity (`<= v0.5.0` callers)**:
+1. **`Decode` and `DecodeSeed` return arity (`<= v0.5.x` callers)**:
    - `gofmt -r` cannot adjust LHS variable counts on multi-value assignments.
    - Update `raw, err := nkeys.Decode(prefix, src)` -> `alg, raw, err := nkeys.Decode(prefix, src)`.
    - Update `pre, raw, err := nkeys.DecodeSeed(src)` -> `pre, alg, raw, err := nkeys.DecodeSeed(src)`.
-   - **Always inspect `alg` (do not discard it with `_`)**: In `v0.5.0`, `Decode`/`DecodeSeed` rejected PQ inputs with `ErrInvalidAlgorithm`; in `v1.0.0`, they decode both classical and PQ keys. Crucially, `Decode` does **not** distinguish full PQ public keys from 32-byte PQ hash IDs (`UPQ2...`, `APQ2...`, `XPQW...`) — discarding `alg` and checking only `len(raw) == 32` will silently accept a PQ hash ID as a raw Ed25519/X25519 key! Check `alg` explicitly (e.g., `if alg != nkeys.AlgEd25519`) or use `FromPublicKey` / `IsValidPublic*Key` when you need a verified public key.
+   - **Always inspect `alg` (do not discard it with `_`)**: In `v0.5.x`, `Decode`/`DecodeSeed` rejected PQ inputs with `ErrInvalidAlgorithm`; in `v1.0.0`, they decode both classical and PQ keys. Crucially, `Decode` does **not** distinguish full PQ public keys from 32-byte PQ hash IDs (`UPQ2...`, `APQ2...`, `XPQW...`) and does not check that a key or ID payload length matches the algorithm — discarding `alg` and checking only `len(raw) == 32` will silently accept a PQ hash ID as a raw Ed25519/X25519 key! Check `alg` explicitly (e.g., `if alg != nkeys.AlgEd25519`) or use `FromPublicKey`, `Inspect`, `IsValidPublic*Key`, or `IsValid*ID` when you need a validated key or ID.
 2. **Dynamic `PrefixByte` variables and `PrefixBytePrivate`**:
    - The generic `nkeys.CreatePair(p) -> nkeys.CreatePair(p, nkeys.AlgEd25519)` rule (and `CreatePairWithRand`, `FromRawSeed`, `Encode`, `EncodeSeed`) will pass a signing algorithm when `p` is a variable rather than the literal `nkeys.PrefixByteCurve`.
    - Audit every call site where `p` is a variable that may equal `nkeys.PrefixByteCurve` at runtime, and branch:
@@ -116,12 +116,12 @@ After running `gofmt -r`, run `go test -run=^$ ./...` and inspect every remainin
    - Under Option B (PQ opt-in), also audit any `nkeys.Encode(nkeys.PrefixBytePrivate, raw)` call: the generic `Encode` rule tags it with `AlgMLDSA44`, which is wrong if `raw` is a 64-byte Ed25519 or 32-byte X25519 private key.
 3. **Aliased or dot imports**:
    - If a file uses `import nk "github.com/nats-io/nkeys"`, re-run the `gofmt -r` rules replacing `nkeys.` with `nk.` on those files (or update those calls directly).
-4. **Zero-value `Alg` in structs or maps (`v0.5.0` -> `v1.0.0`)**:
+4. **Zero-value `Alg` in structs or maps (`v0.5.x` -> `v1.0.0`)**:
    - `AlgUnknown` is now `0` (previously `0xFF`, while `AlgEd25519` was `0`).
    - Search for any numeric `nkeys.Alg(0)` literals or code that relied on the zero value of `nkeys.Alg` meaning `AlgEd25519`.
    - Remove workarounds that previously needed pointers/booleans to distinguish "unset" from `AlgEd25519`: `if opts.Alg == nkeys.AlgUnknown` (or `opts.Alg == 0`) now cleanly means unset.
 5. **Custom `KeyPair` interface implementations (upgrading from `<= v0.4.x`)**:
-   - Since `v0.5.0`, `nkeys.KeyPair` includes 4 additional methods:
+   - Since `v0.5.x`, `nkeys.KeyPair` includes 4 additional methods:
      - `ID() (string, error)`
      - `Algorithm() Alg`
      - `SignWithContext(input []byte, context string) ([]byte, error)`

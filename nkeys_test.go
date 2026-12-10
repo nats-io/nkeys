@@ -23,6 +23,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -113,6 +114,14 @@ func TestVersion(t *testing.T) {
 
 func TestVersionMatchesTag(t *testing.T) {
 	tag := os.Getenv("TRAVIS_TAG")
+	if tag == "" && os.Getenv("GITHUB_REF_TYPE") == "tag" {
+		tag = os.Getenv("GITHUB_REF_NAME")
+	}
+	if tag == "" {
+		if ref := os.Getenv("GITHUB_REF"); strings.HasPrefix(ref, "refs/tags/") {
+			tag = strings.TrimPrefix(ref, "refs/tags/")
+		}
+	}
 	if tag == "" {
 		t.SkipNow()
 	}
