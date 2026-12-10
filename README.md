@@ -127,9 +127,8 @@ err = pubUser.VerifyWithContext(nonce, nonceSig, nkeys.ContextClientAuthNonceV1)
 | `ContextClientAuthNonceV1` | `"NATS client auth nonce v1"` | Client `CONNECT.sig` nonce challenge |
 | `ContextLeafAuthNonceV1` | `"NATS leaf auth nonce v1"` | Leafnode `CONNECT.sig` nonce challenge |
 | `ContextProxyAuthNonceV1` | `"NATS proxy auth nonce v1"` | Trusted proxy `CONNECT.proxy_sig` challenge |
-| `ContextJWTV2` | `"NATS jwt v2"` | NATS JWT v2 (`jwt/v2`) ML-DSA signatures |
 | *(internal)* | `"NATS nkeys xkv2 sender"` | `xkv2` (`AlgXWingMLDSA44`) sender authentication |
-| `""` *(empty)* | `""` | Raw `Sign`/`Verify` (application signatures) |
+| `""` *(empty)* | `""` | Raw `Sign`/`Verify` (RFC 9964 JWTs and application signatures) |
 
 ## Curve Keys / XKeys (`xkv2` and `xkv1`)
 
