@@ -80,7 +80,7 @@ func CryptoSigner(kp KeyPair) (crypto.Signer, error) {
 	}
 	defer clear(seed)
 
-	pre, alg, raw, err := DecodeSeedWithAlg(seed)
+	pre, alg, raw, err := DecodeSeed(seed)
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +129,7 @@ func PrivateKeyPEM(kp KeyPair) ([]byte, error) {
 	}
 	defer clear(seed)
 
-	pre, alg, raw, err := DecodeSeedWithAlg(seed)
+	pre, alg, raw, err := DecodeSeed(seed)
 	if err != nil {
 		return nil, err
 	}
@@ -191,7 +191,7 @@ func FromPublicKeyPEM(prefix PrefixByte, pemBytes []byte) (KeyPair, error) {
 		if prefix == PrefixByteCurve {
 			return nil, ErrIncompatibleKey
 		}
-		enc, err := EncodeWithAlg(prefix, AlgEd25519, key)
+		enc, err := Encode(prefix, AlgEd25519, key)
 		if err != nil {
 			return nil, err
 		}
@@ -204,7 +204,7 @@ func FromPublicKeyPEM(prefix PrefixByte, pemBytes []byte) (KeyPair, error) {
 		if err != nil {
 			return nil, err
 		}
-		enc, err := EncodeWithAlg(prefix, alg, key.Bytes())
+		enc, err := Encode(prefix, alg, key.Bytes())
 		if err != nil {
 			return nil, err
 		}
@@ -216,7 +216,7 @@ func FromPublicKeyPEM(prefix PrefixByte, pemBytes []byte) (KeyPair, error) {
 		if prefix != PrefixByteCurve {
 			return nil, ErrIncompatibleKey
 		}
-		enc, err := EncodeWithAlg(PrefixByteCurve, AlgX25519, key.Bytes())
+		enc, err := Encode(PrefixByteCurve, AlgX25519, key.Bytes())
 		if err != nil {
 			return nil, err
 		}
@@ -259,7 +259,7 @@ func FromPrivateKeyPEM(prefix PrefixByte, pemBytes []byte) (KeyPair, error) {
 		}
 		raw := key.Seed()
 		defer clear(raw)
-		return FromRawSeedWithAlg(prefix, AlgEd25519, raw)
+		return FromRawSeed(prefix, AlgEd25519, raw)
 	case *mldsa.PrivateKey:
 		if prefix == PrefixByteCurve {
 			return nil, ErrIncompatibleKey
@@ -270,7 +270,7 @@ func FromPrivateKeyPEM(prefix PrefixByte, pemBytes []byte) (KeyPair, error) {
 		}
 		raw := key.Bytes()
 		defer clear(raw)
-		return FromRawSeedWithAlg(prefix, alg, raw)
+		return FromRawSeed(prefix, alg, raw)
 	case *ecdh.PrivateKey:
 		if key.Curve() != ecdh.X25519() {
 			return nil, ErrInvalidAlgorithm
@@ -280,7 +280,7 @@ func FromPrivateKeyPEM(prefix PrefixByte, pemBytes []byte) (KeyPair, error) {
 		}
 		raw := key.Bytes()
 		defer clear(raw)
-		return FromRawSeedWithAlg(PrefixByteCurve, AlgX25519, raw)
+		return FromRawSeed(PrefixByteCurve, AlgX25519, raw)
 	default:
 		return nil, ErrInvalidAlgorithm
 	}

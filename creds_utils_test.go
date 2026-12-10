@@ -83,7 +83,7 @@ func Test_ParseDecoratedSeedAndJWT(t *testing.T) {
 
 func Test_ParseDecoratedUserNKeyEdgeCases(t *testing.T) {
 	// Bare PQ user seed with trailing newline/spaces.
-	user, err := CreateUser()
+	user, err := CreateUser(AlgEd25519)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func Test_ParseDecoratedUserNKeyEdgeCases(t *testing.T) {
 	}
 
 	// Non-user (account) seed must be rejected by ParseDecoratedUserNKey.
-	acc, err := CreateAccount()
+	acc, err := CreateAccount(AlgEd25519)
 	if err != nil {
 		t.Fatal(err)
 	}

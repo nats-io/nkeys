@@ -24,9 +24,9 @@ Create an NKey seed of the given type. Type can be **user**, **account**, **serv
 
 `-alg alg`
 
-Algorithm to use with `-gen`: **ed25519**, **ml-dsa-44**, **ml-dsa-65**, **ml-dsa-87**, **x25519**, or **xwing-ml-dsa-44**.
-- Signing types (`user`, `account`, `server`, `cluster`, `operator`) default to **ed25519** (pass `-alg ml-dsa-44`, `ml-dsa-65`, or `ml-dsa-87` for post-quantum).
-- `curve` defaults to **x25519** (pass `-alg xwing-ml-dsa-44` for post-quantum X-Wing).
+Algorithm to use with `-gen`: **ml-dsa-44**, **ml-dsa-65**, **ml-dsa-87**, **ed25519**, **xwing-ml-dsa-44**, or **x25519**.
+- Signing types (`user`, `account`, `server`, `cluster`, `operator`) default to **ml-dsa-44** (pass `-alg ed25519` for classical Ed25519, or `ml-dsa-65`/`ml-dsa-87` for higher PQ tiers).
+- `curve` defaults to **xwing-ml-dsa-44** (pass `-alg x25519` for classical X25519).
 
 `-sign file`
 
@@ -86,12 +86,12 @@ Maximum attempts for `-pre` (default `10,000,000`).
 
 ## Examples
 
-### Generate a Post-Quantum User KeyPair (`-alg ml-dsa-44`)
+### Generate a Post-Quantum User KeyPair (Default `ml-dsa-44`)
 
 Seeds start with `S`, followed by the role and PQ parameter (`SUPQ2…` for ML-DSA-44 user keys):
 
 ```bash
-> nk -gen user -alg ml-dsa-44 > user.seed
+> nk -gen user > user.seed
 > cat user.seed
 SUPQ2ABAEERCGJBFEYTSQKJKFMWC2LRPGAYTEMZUGU3DOOBZHI5TYPJ6H6KR2
 ```
@@ -115,16 +115,16 @@ UPQ2RSQ2A4EXFRD4A5SX6TABRQH7HDU5QEANGPMO5VNKNLFGAX64RPJW2JBQ
 ### Choose a Specific Algorithm
 
 ```bash
-# Classical Ed25519 user key (default)
-> nk -gen user -pubout
+# Classical Ed25519 user key
+> nk -gen user -alg ed25519 -pubout
 
 # Higher post-quantum security tiers
 > nk -gen operator -alg ml-dsa-87 -idout
 > nk -gen account -alg ml-dsa-65 -idout
 
-# Classical X25519 (default) vs. post-quantum XKey (xwing-ml-dsa-44)
-> nk -gen curve -pubout
-> nk -gen curve -alg xwing-ml-dsa-44 -idout
+# Post-quantum XKey (xwing-ml-dsa-44, default) vs. classical X25519
+> nk -gen curve -idout
+> nk -gen curve -alg x25519 -pubout
 ```
 
 ### Export Standard PEM Format

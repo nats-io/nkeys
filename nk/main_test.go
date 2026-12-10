@@ -47,7 +47,7 @@ func TestNKGenSignVerifyAndOutputs(t *testing.T) {
 		algFlag string
 		wantAlg nkeys.Alg
 	}{
-		{"default", "", nkeys.AlgEd25519},
+		{"default", "", nkeys.AlgMLDSA44},
 		{"ml-dsa-44", "ml-dsa-44", nkeys.AlgMLDSA44},
 		{"ml-dsa-65", "ml-dsa-65", nkeys.AlgMLDSA65},
 		{"ml-dsa-87", "ml-dsa-87", nkeys.AlgMLDSA87},
@@ -184,7 +184,7 @@ func TestNKGenCurveAlgorithms(t *testing.T) {
 		wantAlg    nkeys.Alg
 		wantPrefix string
 	}{
-		{"curve-default", []string{"-gen", "curve", "-idout", "-pubout"}, nkeys.AlgX25519, "X"},
+		{"curve-default", []string{"-gen", "curve", "-idout", "-pubout"}, nkeys.AlgXWingMLDSA44, "XPQW"},
 		{"curve-xwing-flag", []string{"-gen", "curve", "-alg", "xwing-ml-dsa-44", "-idout", "-pubout"}, nkeys.AlgXWingMLDSA44, "XPQW"},
 		{"curve-x25519-flag", []string{"-gen", "curve", "-alg", "x25519", "-idout", "-pubout"}, nkeys.AlgX25519, "X"},
 	}
@@ -258,7 +258,7 @@ func TestNKCurveEdgeCasesAndEntropy(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("expected 2 lines, got %d:\n%s", len(lines), out)
 	}
-	wantKP, err := nkeys.FromRawSeed(nkeys.PrefixByteCurve, rawSeed)
+	wantKP, err := nkeys.FromRawSeed(nkeys.PrefixByteCurve, nkeys.AlgX25519, rawSeed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +285,7 @@ func TestNKCurveEdgeCasesAndEntropy(t *testing.T) {
 // writeCurveKey creates a curve key pair with alg and writes its seed and public key to dir.
 func writeCurveKey(t *testing.T, dir, name string, alg nkeys.Alg) (kp nkeys.KeyPair, seedFile, pubFile string) {
 	t.Helper()
-	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteCurve, alg)
+	kp, err := nkeys.CreatePair(nkeys.PrefixByteCurve, alg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -400,7 +400,7 @@ func TestNKSealOpenErrors(t *testing.T) {
 	_, _, x25519Pub := writeCurveKey(t, dir, "x25519", nkeys.AlgX25519)
 	outFile := filepath.Join(dir, "out")
 
-	user, err := nkeys.CreateUser()
+	user, err := nkeys.CreateUser(nkeys.AlgEd25519)
 	if err != nil {
 		t.Fatal(err)
 	}

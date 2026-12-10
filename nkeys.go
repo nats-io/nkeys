@@ -24,7 +24,7 @@ import (
 )
 
 // Version is our current version
-const Version = "0.5.1"
+const Version = "1.0.0"
 
 // FIPS 204 ML-DSA domain-separation context strings used across the NATS ecosystem.
 // Using distinct contexts prevents signing-oracle and cross-protocol signature reuse
@@ -75,29 +75,29 @@ type KeyPair interface {
 	Open(input []byte, sender string) ([]byte, error)
 }
 
-// CreateUser will create a User typed KeyPair (defaults to Ed25519).
-func CreateUser() (KeyPair, error) {
-	return CreatePair(PrefixByteUser)
+// CreateUser will create a User typed KeyPair for the given signing algorithm.
+func CreateUser(alg Alg) (KeyPair, error) {
+	return CreatePair(PrefixByteUser, alg)
 }
 
-// CreateAccount will create an Account typed KeyPair (defaults to Ed25519).
-func CreateAccount() (KeyPair, error) {
-	return CreatePair(PrefixByteAccount)
+// CreateAccount will create an Account typed KeyPair for the given signing algorithm.
+func CreateAccount(alg Alg) (KeyPair, error) {
+	return CreatePair(PrefixByteAccount, alg)
 }
 
-// CreateServer will create a Server typed KeyPair (defaults to Ed25519).
-func CreateServer() (KeyPair, error) {
-	return CreatePair(PrefixByteServer)
+// CreateServer will create a Server typed KeyPair for the given signing algorithm.
+func CreateServer(alg Alg) (KeyPair, error) {
+	return CreatePair(PrefixByteServer, alg)
 }
 
-// CreateCluster will create a Cluster typed KeyPair (defaults to Ed25519).
-func CreateCluster() (KeyPair, error) {
-	return CreatePair(PrefixByteCluster)
+// CreateCluster will create a Cluster typed KeyPair for the given signing algorithm.
+func CreateCluster(alg Alg) (KeyPair, error) {
+	return CreatePair(PrefixByteCluster, alg)
 }
 
-// CreateOperator will create an Operator typed KeyPair (defaults to Ed25519).
-func CreateOperator() (KeyPair, error) {
-	return CreatePair(PrefixByteOperator)
+// CreateOperator will create an Operator typed KeyPair for the given signing algorithm.
+func CreateOperator(alg Alg) (KeyPair, error) {
+	return CreatePair(PrefixByteOperator, alg)
 }
 
 // FromPublicKey will create a KeyPair capable of verifying signatures from a full encoded public key.
@@ -116,7 +116,7 @@ func FromPublicKey(public string) (KeyPair, error) {
 // is rejected.
 func FromSeed(seed []byte) (KeyPair, error) {
 	trimmed := bytes.TrimSpace(seed)
-	prefix, alg, raw, err := DecodeSeedWithAlg(trimmed)
+	prefix, alg, raw, err := DecodeSeed(trimmed)
 	if err != nil {
 		return nil, err
 	}
@@ -133,23 +133,10 @@ func FromSeed(seed []byte) (KeyPair, error) {
 	return pair, nil
 }
 
-// FromRawSeed will create a classical KeyPair (Ed25519 for signing prefixes, X25519 for
-// PrefixByteCurve) from the raw 32-byte seed. Use FromRawSeedWithAlg for post-quantum keys.
-func FromRawSeed(prefix PrefixByte, rawSeed []byte) (KeyPair, error) {
-	alg := AlgEd25519
-	if prefix == PrefixByteCurve {
-		alg = AlgX25519
-	}
-	return FromRawSeedWithAlg(prefix, alg, rawSeed)
-}
-
-// FromRawSeedWithAlg will create a KeyPair from the raw 32-byte seed for a given role prefix
+// FromRawSeed will create a KeyPair from the raw 32-byte seed for a given role prefix
 // and algorithm.
-//
-// NOTE: The *WithAlg functions are temporary for v0.5.x backward compatibility and will most
-// likely change (consolidating into the primary functions) in v1.0.0.
-func FromRawSeedWithAlg(prefix PrefixByte, alg Alg, rawSeed []byte) (KeyPair, error) {
-	seed, err := EncodeSeedWithAlg(prefix, alg, rawSeed)
+func FromRawSeed(prefix PrefixByte, alg Alg, rawSeed []byte) (KeyPair, error) {
+	seed, err := EncodeSeed(prefix, alg, rawSeed)
 	if err != nil {
 		return nil, err
 	}

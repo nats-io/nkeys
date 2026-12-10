@@ -14,7 +14,9 @@
 package nkeys
 
 import (
+	"errors"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -22,7 +24,7 @@ import (
 // plus AlgUnknown, so a newly added Alg is covered without editing this test.
 func allAlgs() []Alg {
 	var out []Alg
-	for i := 0; i < int(AlgUnknown); i++ {
+	for i := 0; i < 256; i++ {
 		if a := Alg(i); a.String() != AlgUnknown.String() {
 			out = append(out, a)
 		}
@@ -75,7 +77,7 @@ func TestCanVerifyMatchesKeys(t *testing.T) {
 		if a == AlgX25519 || a == AlgXWingMLDSA44 {
 			prefix = PrefixByteCurve
 		}
-		kp, err := CreatePairWithAlg(prefix, a)
+		kp, err := CreatePair(prefix, a)
 		if err != nil {
 			t.Fatalf("%v: create: %v", a, err)
 		}
@@ -102,6 +104,28 @@ func TestCanVerifyMatchesKeys(t *testing.T) {
 			if err := kp.Verify(msg, []byte("x")); err == nil {
 				t.Fatalf("%v: not listed but Verify succeeded", a)
 			}
+		}
+	}
+}
+
+func TestParseAlg(t *testing.T) {
+	for _, a := range allAlgs() {
+		if a == AlgUnknown {
+			if got, err := ParseAlg(a.String()); !errors.Is(err, ErrInvalidAlgorithm) || got != AlgUnknown {
+				t.Fatalf("ParseAlg(%q) = (%v, %v), want (%v, %v)", a.String(), got, err, AlgUnknown, ErrInvalidAlgorithm)
+			}
+			continue
+		}
+		for _, input := range []string{a.String(), strings.ToUpper(a.String()), "  " + a.String() + "\t"} {
+			got, err := ParseAlg(input)
+			if err != nil || got != a {
+				t.Fatalf("ParseAlg(%q) = (%v, %v), want (%v, nil)", input, got, err, a)
+			}
+		}
+	}
+	for _, bad := range []string{"", " ", "unknown", "ed25519-nkey", "mldsa44", "rsa", "xwing"} {
+		if got, err := ParseAlg(bad); !errors.Is(err, ErrInvalidAlgorithm) || got != AlgUnknown {
+			t.Fatalf("ParseAlg(%q) = (%v, %v), want (%v, %v)", bad, got, err, AlgUnknown, ErrInvalidAlgorithm)
 		}
 	}
 }
