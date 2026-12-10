@@ -434,7 +434,8 @@ func EncodeSeedWithAlg(public PrefixByte, alg Alg, src []byte) ([]byte, error) {
 	return encodeRaw([]byte{b0, b1, b2, b3}, src), nil
 }
 
-// IsValidEncoding reports whether src is a valid canonical base32+CRC16 nkey encoding.
+// IsValidEncoding reports whether src is a valid canonical base32+CRC16 nkey encoding of at most
+// 4,156 characters (the length of an ML-DSA-87 public key). It does not check the payload length.
 func IsValidEncoding(src []byte) bool {
 	_, err := decode(src)
 	return err == nil
@@ -509,8 +510,9 @@ func Decode(expectedPrefix PrefixByte, src []byte) ([]byte, error) {
 // DecodeWithAlg decodes the canonical base32 string, checks crc16, enforces the expected role prefix,
 // and returns the algorithm and raw payload.
 // For PrefixByteSeed, DecodeWithAlg returns the seed's algorithm and 32-byte raw seed (equivalent to DecodeSeedWithAlg).
-// Note: DecodeWithAlg does not distinguish full post-quantum public keys from post-quantum hash IDs;
-// use FromPublicKey, IsValidPublic*Key, or IsValid*ID when enforcing that distinction.
+// Note: DecodeWithAlg does not distinguish full post-quantum public keys from post-quantum hash IDs,
+// and for keys and IDs it does not check that the payload length matches the algorithm;
+// use FromPublicKey, Inspect, IsValidPublic*Key, or IsValid*ID to validate a key or an ID.
 //
 // NOTE: The *WithAlg functions are temporary for v0.5.x backward compatibility and will most
 // likely change (consolidating into the primary functions) in v1.0.0.
@@ -641,6 +643,8 @@ func DecodeSeedWithAlg(src []byte) (PrefixByte, Alg, []byte, error) {
 }
 
 // Prefix returns the role PrefixByte (top 5 bits) of any valid encoded key, ID, private key, or seed.
+// It classifies by the header: for keys and IDs it does not check the payload length (for seeds it
+// does). Use Inspect or the IsValid* functions to validate a key.
 func Prefix(src string) PrefixByte {
 	b, err := decode([]byte(src))
 	if err != nil {
@@ -662,6 +666,8 @@ func Prefix(src string) PrefixByte {
 }
 
 // Algorithm returns the Alg for any valid encoded public key, ID, private key, or seed.
+// It classifies by the header: for keys and IDs it does not check the payload length (for seeds it
+// does). Use Inspect or the IsValid* functions to validate a key.
 func Algorithm(src string) Alg {
 	b, err := decode([]byte(src))
 	if err != nil {
