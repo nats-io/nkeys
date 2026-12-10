@@ -1,5 +1,5 @@
 {
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Cross-language test vectors for NATS NKeys (\u003cRole\u003ePQ\u003cParam\u003e ML-DSA-44/65/87, Ed25519, X25519, and X-Wing + ML-DSA-44 XKeys). Signing vectors use deterministic empty-context ML-DSA/Ed25519 KATs; runtime kp.Sign() uses hedged ML-DSA signing with an empty context.",
   "vectors": [
     {

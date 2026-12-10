@@ -24,7 +24,7 @@ import (
 )
 
 // Version is our current version
-const Version = "0.5.0"
+const Version = "0.5.1"
 
 // FIPS 204 ML-DSA domain-separation context strings used across the NATS ecosystem.
 // Using distinct contexts prevents signing-oracle and cross-protocol signature reuse
