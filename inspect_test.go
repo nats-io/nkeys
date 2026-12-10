@@ -52,7 +52,7 @@ func TestInspect(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.role.String()+"/"+c.alg.String(), func(t *testing.T) {
-			kp, err := CreatePairWithAlg(c.role, c.alg)
+			kp, err := CreatePair(c.role, c.alg)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -80,16 +80,16 @@ func TestInspect(t *testing.T) {
 }
 
 func TestInspectInvalid(t *testing.T) {
-	kp, _ := CreatePairWithAlg(PrefixByteUser, AlgMLDSA44)
+	kp, _ := CreatePair(PrefixByteUser, AlgMLDSA44)
 	pk, _ := kp.PublicKey()
 	id, _ := kp.ID()
 
 	// public key header with an id-sized payload but no id bit
-	shortPub, err := EncodeWithAlg(PrefixByteUser, AlgMLDSA44, make([]byte, 32))
+	shortPub, err := Encode(PrefixByteUser, AlgMLDSA44, make([]byte, 32))
 	if err != nil {
 		t.Fatal(err)
 	}
-	shortPriv, err := EncodeWithAlg(PrefixBytePrivate, AlgMLDSA44, make([]byte, 16))
+	shortPriv, err := Encode(PrefixBytePrivate, AlgMLDSA44, make([]byte, 16))
 	if err != nil {
 		t.Fatal(err)
 	}

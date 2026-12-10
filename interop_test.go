@@ -37,9 +37,9 @@ func TestSigningKeyInteropPEMAndCrypto(t *testing.T) {
 
 	for _, alg := range algs {
 		t.Run(alg.String(), func(t *testing.T) {
-			kp, err := CreatePairWithAlg(PrefixByteAccount, alg)
+			kp, err := CreatePair(PrefixByteAccount, alg)
 			if err != nil {
-				t.Fatalf("CreatePairWithAlg: %v", err)
+				t.Fatalf("CreatePair: %v", err)
 			}
 			wantPub, err := kp.PublicKey()
 			if err != nil {
@@ -94,7 +94,7 @@ func TestSigningKeyInteropPEMAndCrypto(t *testing.T) {
 					t.Fatalf("mldsa.Verify failed on nkeys signature: %v", err)
 				}
 				// Verify CryptoSigner retained an independent copy of the 32-byte seed after local clear().
-				_, _, wantRawSeed, err := DecodeSeedWithAlg(wantSeed)
+				_, _, wantRawSeed, err := DecodeSeed(wantSeed)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -167,7 +167,7 @@ func TestSigningKeyInteropPEMAndCrypto(t *testing.T) {
 }
 
 func TestCurveKeyInteropPEMAndCrypto(t *testing.T) {
-	kp, err := CreatePairWithAlg(PrefixByteCurve, AlgX25519)
+	kp, err := CreatePair(PrefixByteCurve, AlgX25519)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +211,7 @@ func TestCurveKeyInteropPEMAndCrypto(t *testing.T) {
 	}
 
 	// Verify Seal/Open still works after PEM import.
-	peer, _ := CreatePairWithAlg(PrefixByteCurve, AlgX25519)
+	peer, _ := CreatePair(PrefixByteCurve, AlgX25519)
 	peerPub, _ := peer.PublicKey()
 	ct, err := fromPriv.Seal([]byte("secret"), peerPub)
 	if err != nil {
@@ -223,7 +223,7 @@ func TestCurveKeyInteropPEMAndCrypto(t *testing.T) {
 	}
 
 	// Composite PQ curve keys (AlgXWingMLDSA44) have no stdlib PKIX/PKCS#8 PEM mapping yet.
-	pqCurve, err := CreatePairWithAlg(PrefixByteCurve, AlgXWingMLDSA44)
+	pqCurve, err := CreatePair(PrefixByteCurve, AlgXWingMLDSA44)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +256,7 @@ func TestInteropErrors(t *testing.T) {
 	}
 
 	// Public-only key cannot export PrivateKeyPEM or CryptoSigner.
-	kp, _ := CreateUser()
+	kp, _ := CreateUser(AlgEd25519)
 	pubStr, _ := kp.PublicKey()
 	pubOnly, _ := FromPublicKey(pubStr)
 	if _, err := PrivateKeyPEM(pubOnly); !errors.Is(err, ErrPublicKeyOnly) {
@@ -283,7 +283,7 @@ func TestInteropErrors(t *testing.T) {
 	if _, err := FromPrivateKeyPEM(PrefixByteCurve, privPEM); !errors.Is(err, ErrIncompatibleKey) {
 		t.Fatalf("FromPrivateKeyPEM(Curve, mldsa) = %v, want %v", err, ErrIncompatibleKey)
 	}
-	ckp, _ := CreatePairWithAlg(PrefixByteCurve, AlgX25519)
+	ckp, _ := CreatePair(PrefixByteCurve, AlgX25519)
 	curvePubPEM, _ := PublicKeyPEM(ckp)
 	curvePrivPEM, _ := PrivateKeyPEM(ckp)
 	if _, err := FromPublicKeyPEM(PrefixByteUser, curvePubPEM); !errors.Is(err, ErrIncompatibleKey) {
@@ -334,7 +334,7 @@ func TestInteropErrors(t *testing.T) {
 	}
 
 	// Ed25519 signing key rejected for PrefixByteCurve.
-	edKP, _ := CreatePairWithAlg(PrefixByteUser, AlgEd25519)
+	edKP, _ := CreatePair(PrefixByteUser, AlgEd25519)
 	edPubPEM, _ := PublicKeyPEM(edKP)
 	edPrivPEM, _ := PrivateKeyPEM(edKP)
 	if _, err := FromPublicKeyPEM(PrefixByteCurve, edPubPEM); !errors.Is(err, ErrIncompatibleKey) {
@@ -345,7 +345,7 @@ func TestInteropErrors(t *testing.T) {
 	}
 
 	// Wiped KeyPair fails CryptoPublicKey, CryptoSigner, PublicKeyPEM, PrivateKeyPEM.
-	wiped, _ := CreateUser()
+	wiped, _ := CreateUser(AlgEd25519)
 	wiped.Wipe()
 	if _, err := CryptoPublicKey(wiped); err == nil {
 		t.Fatal("expected CryptoPublicKey(wiped) to fail")

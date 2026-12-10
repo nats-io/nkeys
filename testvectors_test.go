@@ -186,7 +186,7 @@ func buildTestVectors(t *testing.T, existingXKeyCTs map[string]string) testVecto
 		if err != nil {
 			t.Fatal(err)
 		}
-		kp, err := FromRawSeedWithAlg(s.prefix, s.alg, rawSeed)
+		kp, err := FromRawSeed(s.prefix, s.alg, rawSeed)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -217,7 +217,7 @@ func buildTestVectors(t *testing.T, existingXKeyCTs map[string]string) testVecto
 				t.Fatal(err)
 			}
 		}
-		_, rawPub, err := DecodeWithAlg(s.prefix, []byte(pub))
+		_, rawPub, err := Decode(s.prefix, []byte(pub))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -402,11 +402,11 @@ func buildTestVectors(t *testing.T, existingXKeyCTs map[string]string) testVecto
 		if err != nil {
 			t.Fatal(err)
 		}
-		sKP, err := FromRawSeedWithAlg(PrefixByteCurve, alg, sSeed)
+		sKP, err := FromRawSeed(PrefixByteCurve, alg, sSeed)
 		if err != nil {
 			t.Fatal(err)
 		}
-		rKP, err := FromRawSeedWithAlg(PrefixByteCurve, alg, rSeed)
+		rKP, err := FromRawSeed(PrefixByteCurve, alg, rSeed)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -519,7 +519,7 @@ func buildTestVectors(t *testing.T, existingXKeyCTs map[string]string) testVecto
 		if err != nil {
 			t.Fatal(err)
 		}
-		kp, err := FromRawSeedWithAlg(cs.prefix, cs.alg, rawSeed)
+		kp, err := FromRawSeed(cs.prefix, cs.alg, rawSeed)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -604,7 +604,7 @@ func TestCrossLanguageVectors(t *testing.T) {
 			pre := PrefixByte(v.PrefixByte)
 			alg := Alg(v.AlgCode)
 
-			kp, err := FromRawSeedWithAlg(pre, alg, rawSeed)
+			kp, err := FromRawSeed(pre, alg, rawSeed)
 			if err != nil {
 				t.Fatalf("FromRawSeed: %v", err)
 			}
@@ -616,7 +616,7 @@ func TestCrossLanguageVectors(t *testing.T) {
 			if err != nil || pub != v.PublicKey {
 				t.Fatalf("PublicKey mismatch (err %v)", err)
 			}
-			_, rawPub, err := DecodeWithAlg(pre, []byte(pub))
+			_, rawPub, err := Decode(pre, []byte(pub))
 			if err != nil || hex.EncodeToString(rawPub) != v.RawPubKeyHex {
 				t.Fatalf("RawPubKeyHex mismatch (err %v)", err)
 			}
@@ -655,8 +655,8 @@ func TestCrossLanguageVectors(t *testing.T) {
 			if got := Algorithm(v.PrivateKey); got != alg {
 				t.Fatalf("Algorithm(priv) = %v, want %v", got, alg)
 			}
-			if decAlg, _, err := DecodeWithAlg(PrefixBytePrivate, []byte(v.PrivateKey)); err != nil || decAlg != alg {
-				t.Fatalf("DecodeWithAlg(PrefixBytePrivate) = (%v, %v), want (%v, nil)", decAlg, err, alg)
+			if decAlg, _, err := Decode(PrefixBytePrivate, []byte(v.PrivateKey)); err != nil || decAlg != alg {
+				t.Fatalf("Decode(PrefixBytePrivate) = (%v, %v), want (%v, nil)", decAlg, err, alg)
 			}
 
 			// Verify IDFromPublicKey and MatchPublicKeyToID.
@@ -808,13 +808,13 @@ func TestCrossLanguageVectors(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			sKP, err := FromRawSeedWithAlg(PrefixByteCurve, alg, sSeed)
+			sKP, err := FromRawSeed(PrefixByteCurve, alg, sSeed)
 			if err != nil {
-				t.Fatalf("sender FromRawSeedWithAlg: %v", err)
+				t.Fatalf("sender FromRawSeed: %v", err)
 			}
-			rKP, err := FromRawSeedWithAlg(PrefixByteCurve, alg, rSeed)
+			rKP, err := FromRawSeed(PrefixByteCurve, alg, rSeed)
 			if err != nil {
-				t.Fatalf("recipient FromRawSeedWithAlg: %v", err)
+				t.Fatalf("recipient FromRawSeed: %v", err)
 			}
 			if pub, _ := sKP.PublicKey(); pub != xv.SenderPublicKey {
 				t.Fatalf("sender public key mismatch")
@@ -858,7 +858,7 @@ func TestCrossLanguageVectors(t *testing.T) {
 					t.Fatalf("expected IsValidID = false for %s", inv.Name)
 				}
 			case "seed":
-				if _, _, _, err := DecodeSeedWithAlg([]byte(inv.Input)); err == nil {
+				if _, _, _, err := DecodeSeed([]byte(inv.Input)); err == nil {
 					t.Fatalf("expected DecodeSeed error for %s", inv.Name)
 				}
 				if _, err := FromSeed([]byte(inv.Input)); err == nil {
