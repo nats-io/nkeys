@@ -173,6 +173,14 @@ NKeys provides helpers to convert keys to and from standard RFC 5280 PKIX (`PUBL
 
 PEM/PKIX helpers support `AlgEd25519`, `AlgMLDSA44`, `AlgMLDSA65`, `AlgMLDSA87`, and `AlgX25519`. Composite `AlgXWingMLDSA44` keys do not have a standard X.509/PKCS#8 encoding and return `ErrInvalidAlgorithm`.
 
+`FromPrivateKeyPEM` reads ML-DSA private keys in the RFC 9881 seed-only form. OpenSSL's `genpkey` writes the "both" form (seed and expanded key) by default, which Go's `crypto/x509` refuses; convert it first:
+
+```sh
+openssl pkey -in key.pem -provparam ml-dsa.output_formats=seed-only -out key-seed.pem
+```
+
+When a PEM can't be parsed, the error wraps `ErrInvalidPrivateKey` (or `ErrInvalidPublicKey`) and the underlying `crypto/x509` error, so `errors.Is` still matches and the message says why.
+
 ## FIPS 140-3 & Cross-Language Test Vectors
 
 - **FIPS 140-3 (`GODEBUG=fips140=only`)**: `AlgMLDSA44`, `AlgMLDSA65`, `AlgMLDSA87`, `AlgEd25519`, and `AlgXWingMLDSA44` (`xkv2`) run under Go's strict `fips140=only` mode without failing (this describes Go runtime compatibility, not a NIST FIPS 140-3 validation claim for `xkv2` or X-Wing). Classical `xkv1` (`AlgX25519`, including `CreateCurveKeys()`) fails cleanly at key creation in `fips140=only` mode, and caller-supplied entropy readers are rejected with `ErrCustomEntropyFIPS`. *(Note: Go's certified module `GOFIPS140=certified` (`v1.0.0`) does not yet include `crypto/mldsa`, so ML-DSA / X-Wing constructors fail under that module while default Ed25519 signing constructors continue to work.)*

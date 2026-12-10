@@ -20,6 +20,7 @@ import (
 	"crypto/mldsa"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 )
 
 const (
@@ -170,6 +171,8 @@ func PrivateKeyPEM(kp KeyPair) ([]byte, error) {
 
 // FromPublicKeyPEM parses a PKIX PEM ("PUBLIC KEY") for Ed25519, ML-DSA-44/65/87,
 // or X25519 and returns a verify-only (or public curve) KeyPair with the given role prefix.
+// When crypto/x509 cannot parse the key, the error wraps both ErrInvalidPublicKey and
+// x509's error.
 func FromPublicKeyPEM(prefix PrefixByte, pemBytes []byte) (KeyPair, error) {
 	if err := checkValidPublicPrefixByte(prefix); err != nil {
 		return nil, err
@@ -180,7 +183,7 @@ func FromPublicKeyPEM(prefix PrefixByte, pemBytes []byte) (KeyPair, error) {
 	}
 	parsed, err := x509.ParsePKIXPublicKey(block.Bytes)
 	if err != nil {
-		return nil, ErrInvalidPublicKey
+		return nil, fmt.Errorf("%w: %w", ErrInvalidPublicKey, err)
 	}
 
 	switch key := parsed.(type) {
@@ -226,7 +229,13 @@ func FromPublicKeyPEM(prefix PrefixByte, pemBytes []byte) (KeyPair, error) {
 // FromPrivateKeyPEM parses a PKCS#8 PEM ("PRIVATE KEY") for Ed25519, ML-DSA-44/65/87,
 // or X25519 and returns a full KeyPair with the given role prefix.
 // Note: Go's crypto/x509 accepts RFC 9881 seed-only PKCS#8 ML-DSA private keys and
-// rejects expanded-only ML-DSA private keys.
+// rejects expanded-only ones and the "both" form (seed and expanded key), which is
+// what OpenSSL's genpkey writes by default. Convert such a key to seed-only with
+//
+//	openssl pkey -in key.pem -provparam ml-dsa.output_formats=seed-only -out key-seed.pem
+//
+// When crypto/x509 cannot parse the key, the error wraps both ErrInvalidPrivateKey and
+// x509's error, which says why.
 func FromPrivateKeyPEM(prefix PrefixByte, pemBytes []byte) (KeyPair, error) {
 	if err := checkValidPublicPrefixByte(prefix); err != nil {
 		return nil, err
@@ -239,7 +248,7 @@ func FromPrivateKeyPEM(prefix PrefixByte, pemBytes []byte) (KeyPair, error) {
 
 	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
 	if err != nil {
-		return nil, ErrInvalidPrivateKey
+		return nil, fmt.Errorf("%w: %w", ErrInvalidPrivateKey, err)
 	}
 
 	switch key := parsed.(type) {
