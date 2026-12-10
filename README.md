@@ -186,7 +186,7 @@ When a PEM can't be parsed, the error wraps `ErrInvalidPrivateKey` (or `ErrInval
 - **FIPS 140-3 (`GODEBUG=fips140=only`)**: `AlgMLDSA44`, `AlgMLDSA65`, `AlgMLDSA87`, `AlgEd25519`, and `AlgXWingMLDSA44` (`xkv2`) run under Go's strict `fips140=only` mode without failing (this describes Go runtime compatibility, not a NIST FIPS 140-3 validation claim for `xkv2` or X-Wing). Classical `xkv1` (`AlgX25519`) fails cleanly at key creation in `fips140=only` mode, and caller-supplied entropy readers are rejected with `ErrCustomEntropyFIPS`. *(Note: Go's certified module `GOFIPS140=certified` (`v1.0.0`) does not yet include `crypto/mldsa`, so ML-DSA / X-Wing constructors fail under that module while `AlgEd25519` signing constructors continue to work.)*
 - **Cross-Language Test Vectors**: Deterministic test vectors covering all algorithms, PEM encodings, canonical hash IDs, fixed two-party `xkv2`/`xkv1` decryption vectors, and invalid-input cases are published in [`testvectors/nkeys_pq_vectors.json`](./testvectors/nkeys_pq_vectors.json).
 
-## Upgrading from `<= v0.5.0` to `v1.0.0`
+## Upgrading from `<= v0.5.x` to `v1.0.0`
 
 See **[`AGENTS.md`](./AGENTS.md)** for deterministic `gofmt -r` rewrite scripts and a step-by-step migration guide usable by both developers and AI coding agents.
 
