@@ -1,4 +1,4 @@
-// Copyright 2018-2023 The NATS Authors
+// Copyright 2018-2026 The NATS Authors
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
@@ -15,16 +15,19 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
-	"encoding/base32"
 	"encoding/base64"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"runtime"
 	"runtime/debug"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/nats-io/nkeys"
 )
@@ -50,40 +53,50 @@ const defaultVanMax = 10_000_000
 func usage() {
 	log.Fatalf(`Usage: nk [options]
     -v, -version          Show version
-    -gen <type>           Generate key for [user|account|server|cluster|operator|curve|x25519]
+    -gen <type>           Generate key for [user|account|server|cluster|operator|curve]
+    -alg <alg>            Algorithm for -gen: [ed25519|ml-dsa-44|ml-dsa-65|ml-dsa-87|x25519|xwing-ml-dsa-44] (default ed25519; x25519 for curve)
     -sign <file>          Sign <file> with -inkey <keyfile>
     -verify <file>        Verify <file> with -inkey <keyfile> or -pubin <public> and -sigfile <file>
-    -inkey <file>         Input key file (seed/private key)
-    -pubin <file>         Public key file
+    -seal <file>          Encrypt <file> to -out <file> from -inkey <sender curve seed> to -peerkey <recipient curve public key>
+    -open <file>          Decrypt <file> to -out <file> with -inkey <recipient curve seed> from -peerkey <sender curve public key>
+    -out <file>           Output file for -seal and -open
+    -inkey <file>         Input seed file
+    -pubin <file>         Input public key file
+    -peerkey <file>       Other party's public curve key for -seal and -open
     -sigfile <file>       Signature file
     -pubout               Output public key
+    -idout                Output canonical key ID
+    -pem                  Export key in standard PKIX/PKCS#8 PEM format
     -e                    Entropy file, e.g. /dev/urandom
-    -pre <vanity>         Attempt to generate public key given prefix, e.g. nk -gen user -pre derek
+    -pre <vanity>         Attempt to generate key ID with given prefix, e.g. nk -gen user -pre derek
     -maxpre <N>           Maximum attempts at generating the correct key prefix, default is 10,000,000
 `)
 }
 
-type KeyPair interface {
-	Seed() ([]byte, error)
-	PublicKey() (string, error)
-}
-
 func main() {
 	var entropy = flag.String("e", "", "Entropy file, e.g. /dev/urandom")
-	var keyFile = flag.String("inkey", "", "Input key file (seed/private key)")
-	var pubFile = flag.String("pubin", "", "Public key file")
+	var keyFile = flag.String("inkey", "", "Input seed file")
+	var pubFile = flag.String("pubin", "", "Input public key file")
+	var peerFile = flag.String("peerkey", "", "Other party's public curve key file for -seal and -open")
 
 	var signFile = flag.String("sign", "", "Sign <file> with -inkey <keyfile>")
 	var sigFile = flag.String("sigfile", "", "Signature file")
 
 	var verifyFile = flag.String("verify", "", "Verify <file> with -inkey <keyfile> or -pubin <public> and -sigfile <file>")
 
+	var sealFile = flag.String("seal", "", "Encrypt <file> to -out <file> from -inkey <sender curve seed> to -peerkey <recipient curve public key>")
+	var openFile = flag.String("open", "", "Decrypt <file> to -out <file> with -inkey <recipient curve seed> from -peerkey <sender curve public key>")
+	var outFile = flag.String("out", "", "Output file for -seal and -open")
+
 	var keyType = flag.String("gen", "", "Generate key for <type>, e.g. nk -gen user")
+	var algName = flag.String("alg", "", "Algorithm for -gen: [ed25519|ml-dsa-44|ml-dsa-65|ml-dsa-87|x25519|xwing-ml-dsa-44] (defaults to ed25519/x25519)")
 	var pubout = flag.Bool("pubout", false, "Output public key")
+	var idout = flag.Bool("idout", false, "Output canonical key ID")
+	var pemOut = flag.Bool("pem", false, "Export key in standard PEM format")
 
 	var version = flag.Bool("v", false, "Show version")
 	flag.BoolVar(version, "version", false, "Show version")
-	var vanPre = flag.String("pre", "", "Attempt to generate public key given prefix, e.g. nk -gen user -pre derek")
+	var vanPre = flag.String("pre", "", "Attempt to generate key ID with given prefix")
 	var vanMax = flag.Int("maxpre", defaultVanMax, "Maximum attempts at generating the correct key prefix")
 
 	log.SetFlags(0)
@@ -99,28 +112,66 @@ func main() {
 
 	// Create Key
 	if *keyType != "" {
-		var kp KeyPair
-		// Check to see if we are trying to do a vanity public key.
+		pre := preForType(*keyType)
+		alg := algForFlag(pre, *algName)
+		if *pemOut && alg == nkeys.AlgXWingMLDSA44 {
+			log.Fatalf("-pem is not supported for %s", alg)
+		}
+		var kp nkeys.KeyPair
 		if *vanPre != "" {
-			kp = createVanityKey(*keyType, *vanPre, *entropy, *vanMax)
+			kp = createVanityKey(pre, alg, *vanPre, *entropy, *vanMax)
 		} else {
-			kp = genKeyPair(preForType(*keyType), *entropy)
+			kp = genKeyPair(pre, alg, *entropy)
+		}
+		if *pemOut {
+			privPEM, err := nkeys.PrivateKeyPEM(kp)
+			if err != nil {
+				log.Fatal(err)
+			}
+			log.Printf("%s", bytes.TrimSpace(privPEM))
+			if *pubout {
+				pubPEM, err := nkeys.PublicKeyPEM(kp)
+				if err != nil {
+					log.Fatal(err)
+				}
+				log.Printf("%s", bytes.TrimSpace(pubPEM))
+			}
+			if *idout || *vanPre != "" {
+				id, err := kp.ID()
+				if err != nil {
+					log.Fatal(err)
+				}
+				log.Printf("%s", id)
+			}
+			return
 		}
 		seed, err := kp.Seed()
 		if err != nil {
 			log.Fatal(err)
 		}
 		log.Printf("%s", seed)
-		if *pubout || *vanPre != "" {
-			pub, _ := kp.PublicKey()
+		if *idout || *vanPre != "" {
+			id, err := kp.ID()
+			if err != nil {
+				log.Fatal(err)
+			}
+			log.Printf("%s", id)
+		}
+		if *pubout {
+			pub, err := kp.PublicKey()
+			if err != nil {
+				log.Fatal(err)
+			}
 			log.Printf("%s", pub)
 		}
 		return
-
 	}
 
 	if *entropy != "" {
 		log.Fatalf("Entropy file only used when creating keys with -gen")
+	}
+	if *algName != "" {
+		log.Fatalf("-alg is only used when creating keys with -gen")
 	}
 
 	// Sign
@@ -135,30 +186,111 @@ func main() {
 		return
 	}
 
-	// Show public key from seed/private
-	if *keyFile != "" && *pubout {
-		printPublicFromSeed(*keyFile)
+	// Seal
+	if *sealFile != "" {
+		seal(*sealFile, *outFile, *keyFile, *peerFile)
+		return
+	}
+
+	// Open
+	if *openFile != "" {
+		open(*openFile, *outFile, *keyFile, *peerFile)
+		return
+	}
+
+	// Derive public key, ID, or PEM from seed or public key file
+	if *keyFile != "" && (*pubout || *idout || *pemOut) {
+		printFromSeed(*keyFile, *pubout, *idout, *pemOut)
+		return
+	}
+	if *pubFile != "" && (*idout || *pemOut) {
+		printFromPublic(*pubFile, *idout, *pemOut)
 		return
 	}
 
 	usage()
 }
 
-func printPublicFromSeed(keyFile string) {
-	seed := readKeyFile(keyFile)
+func printFromSeed(keyFile string, pubout, idout, pemOut bool) {
+	seed := readSeedFile(keyFile)
+	defer wipeSlice(seed)
 	kp, err := nkeys.FromSeed(seed)
 	if err != nil {
 		log.Fatal(err)
 	}
-	pub, _ := kp.PublicKey()
-	log.Printf("%s", pub)
+	if pemOut {
+		if kp.Algorithm() == nkeys.AlgXWingMLDSA44 {
+			log.Fatalf("-pem is not supported for %s", kp.Algorithm())
+		}
+		if pubout {
+			pemBytes, err := nkeys.PublicKeyPEM(kp)
+			if err != nil {
+				log.Fatal(err)
+			}
+			log.Printf("%s", bytes.TrimSpace(pemBytes))
+		} else {
+			pemBytes, err := nkeys.PrivateKeyPEM(kp)
+			if err != nil {
+				log.Fatal(err)
+			}
+			log.Printf("%s", bytes.TrimSpace(pemBytes))
+		}
+		if idout {
+			id, err := kp.ID()
+			if err != nil {
+				log.Fatal(err)
+			}
+			log.Printf("%s", id)
+		}
+		return
+	}
+	if idout {
+		id, err := kp.ID()
+		if err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("%s", id)
+	}
+	if pubout {
+		pub, err := kp.PublicKey()
+		if err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("%s", pub)
+	}
+}
+
+func printFromPublic(pubFile string, idout, pemOut bool) {
+	public := readPublicKeyFile(pubFile)
+	kp, err := nkeys.FromPublicKey(string(public))
+	if err != nil {
+		log.Fatal(err)
+	}
+	if idout {
+		id, err := kp.ID()
+		if err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("%s", id)
+	}
+	if pemOut {
+		if kp.Algorithm() == nkeys.AlgXWingMLDSA44 {
+			log.Fatalf("-pem is not supported for %s", kp.Algorithm())
+		}
+		pemBytes, err := nkeys.PublicKeyPEM(kp)
+		if err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("%s", bytes.TrimSpace(pemBytes))
+	}
 }
 
 func sign(fname, keyFile string) {
 	if keyFile == "" {
-		log.Fatalf("Sign requires a seed/private key via -inkey <file>")
+		log.Fatalf("Sign requires a seed key via -inkey <file>")
 	}
-	seed := readKeyFile(keyFile)
+	seed := readSeedFile(keyFile)
+	defer wipeSlice(seed)
 	kp, err := nkeys.FromSeed(seed)
 	if err != nil {
 		log.Fatal(err)
@@ -186,11 +318,12 @@ func verify(fname, keyFile, pubFile, sigFile string) {
 	var err error
 	var kp nkeys.KeyPair
 	if keyFile != "" {
-		seed := readKeyFile(keyFile)
+		seed := readSeedFile(keyFile)
+		defer wipeSlice(seed)
 		kp, err = nkeys.FromSeed(seed)
 	} else {
 		// Public Key
-		public := readKeyFile(pubFile)
+		public := readPublicKeyFile(pubFile)
 		kp, err = nkeys.FromPublicKey(string(public))
 	}
 	if err != nil {
@@ -206,7 +339,7 @@ func verify(fname, keyFile, pubFile, sigFile string) {
 	if err != nil {
 		log.Fatal(err)
 	}
-	sig, err := base64.RawURLEncoding.DecodeString(string(sigEnc))
+	sig, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(string(sigEnc)))
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -214,6 +347,68 @@ func verify(fname, keyFile, pubFile, sigFile string) {
 		log.Fatal(err)
 	}
 	log.Printf("Verified OK")
+}
+
+// curvePair loads the local curve key pair and the peer's public key for -seal and -open.
+func curvePair(op, keyFile, peerFile, local, peer string) (nkeys.KeyPair, string) {
+	if keyFile == "" || peerFile == "" {
+		log.Fatalf("%s requires the %s curve seed via -inkey and the %s public curve key via -peerkey", op, local, peer)
+	}
+	seed := readSeedFile(keyFile)
+	defer wipeSlice(seed)
+	kp, err := nkeys.FromSeed(seed)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if alg := kp.Algorithm(); alg != nkeys.AlgX25519 && alg != nkeys.AlgXWingMLDSA44 {
+		kp.Wipe()
+		log.Fatalf("%s requires a curve seed, got %s", op, alg)
+	}
+	return kp, string(readPublicKeyFile(peerFile))
+}
+
+// seal writes the raw ciphertext to outFile. The ciphertext is binary, so it is
+// written to a file rather than stdout, where a shell could alter it.
+func seal(fname, outFile, keyFile, peerFile string) {
+	if outFile == "" {
+		log.Fatal("Seal requires -out <file>")
+	}
+	kp, recipient := curvePair("Seal", keyFile, peerFile, "sender", "recipient")
+	defer kp.Wipe()
+
+	content, err := os.ReadFile(fname)
+	if err != nil {
+		log.Fatal(err)
+	}
+	ct, err := kp.Seal(content, recipient)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := os.WriteFile(outFile, ct, 0600); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// open reads a raw ciphertext written by -seal and writes the plaintext to
+// outFile unchanged.
+func open(fname, outFile, keyFile, peerFile string) {
+	if outFile == "" {
+		log.Fatal("Open requires -out <file>")
+	}
+	kp, sender := curvePair("Open", keyFile, peerFile, "recipient", "sender")
+	defer kp.Wipe()
+
+	ct, err := os.ReadFile(fname)
+	if err != nil {
+		log.Fatal(err)
+	}
+	pt, err := kp.Open(ct, sender)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := os.WriteFile(outFile, pt, 0600); err != nil {
+		log.Fatal(err)
+	}
 }
 
 func preForType(keyType string) nkeys.PrefixByte {
@@ -229,98 +424,196 @@ func preForType(keyType string) nkeys.PrefixByte {
 		return nkeys.PrefixByteCluster
 	case "operator":
 		return nkeys.PrefixByteOperator
-	case "curve", "x25519":
+	case "curve":
 		return nkeys.PrefixByteCurve
-
 	default:
-		log.Fatalf("Usage: nk -gen [user|account|server|cluster|operator|curve|x25519]\n")
+		log.Fatalf("Usage: nk -gen [user|account|server|cluster|operator|curve]\n")
 	}
-	return nkeys.PrefixByte(0)
+	return nkeys.PrefixByteUnknown
 }
 
-func genKeyPair(pre nkeys.PrefixByte, entropy string) KeyPair {
-	// See if we override entropy.
+func algForFlag(pre nkeys.PrefixByte, algName string) nkeys.Alg {
+	algName = strings.ToLower(strings.TrimSpace(algName))
+	if pre == nkeys.PrefixByteCurve {
+		switch algName {
+		case "", "x25519":
+			return nkeys.AlgX25519
+		case "xwing-ml-dsa-44", "xwing", "x-wing":
+			return nkeys.AlgXWingMLDSA44
+		default:
+			log.Fatalf("Curve keys support -alg [x25519|xwing-ml-dsa-44] (got %q)", algName)
+		}
+	}
+	switch algName {
+	case "", "ed25519":
+		return nkeys.AlgEd25519
+	case "ml-dsa-44", "mldsa44":
+		return nkeys.AlgMLDSA44
+	case "ml-dsa-65", "mldsa65":
+		return nkeys.AlgMLDSA65
+	case "ml-dsa-87", "mldsa87":
+		return nkeys.AlgMLDSA87
+	default:
+		log.Fatalf("Unknown algorithm %q; expected [ed25519|ml-dsa-44|ml-dsa-65|ml-dsa-87]", algName)
+	}
+	return nkeys.AlgUnknown
+}
+
+func genKeyPair(pre nkeys.PrefixByte, alg nkeys.Alg, entropy string) nkeys.KeyPair {
 	ef := rand.Reader
 	if entropy != "" {
 		r, err := os.Open(entropy)
 		if err != nil {
 			log.Fatal(err)
 		}
+		defer r.Close()
 		ef = r
 	}
 
-	var kp KeyPair
-	var err error
-
-	if pre == nkeys.PrefixByteCurve {
-		kp, err = nkeys.CreateCurveKeysWithRand(ef)
-		if err != nil {
-			log.Fatalf("Error creating %c: %v", pre, err)
-		}
-	} else {
-		kp, err = nkeys.CreatePairWithRand(pre, ef)
-		if err != nil {
-			log.Fatalf("Error creating %c: %v", pre, err)
-		}
+	kp, err := nkeys.CreatePairWithAlgAndRand(pre, alg, ef)
+	if err != nil {
+		log.Fatalf("Error creating %s (%s): %v", pre, alg, err)
 	}
 	return kp
 }
 
-var b32Enc = base32.StdEncoding.WithPadding(base32.NoPadding)
+type lockedReader struct {
+	mu sync.Mutex
+	r  io.Reader
+}
 
-func createVanityKey(keyType, vanity, entropy string, max int) KeyPair {
-	spinners := []rune(`⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`)
-	pre := preForType(keyType)
+func (l *lockedReader) Read(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.r.Read(p)
+}
+
+const base32Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+
+func isValidBase32Prefix(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if strings.IndexByte(base32Alphabet, s[i]) < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func vanityTarget(id string, alg nkeys.Alg) string {
+	// Classical keys have 1 fixed role char (index 0); index 1 is in A..D.
+	// PQ keys have fixed <Role>PQ<Param> + isID char (indices 0..4), so digest chars start at index 5.
+	if alg == nkeys.AlgEd25519 || alg == nkeys.AlgX25519 {
+		if len(id) > 1 {
+			return id[1:]
+		}
+		return ""
+	}
+	if len(id) > 5 {
+		return id[5:]
+	}
+	return ""
+}
+
+func createVanityKey(pre nkeys.PrefixByte, alg nkeys.Alg, vanity, entropy string, max int) nkeys.KeyPair {
 	vanity = strings.ToUpper(vanity)
-	// Check to make sure we can base32 into it by trying to decode it.
-	_, err := b32Enc.DecodeString(vanity)
-	if err != nil {
+	if !isValidBase32Prefix(vanity) {
 		log.Fatalf("Can not generate base32 encoded strings to match '%s'", vanity)
 	}
+	if (alg == nkeys.AlgEd25519 || alg == nkeys.AlgX25519) && !strings.ContainsRune("ABCD", rune(vanity[0])) {
+		log.Fatalf("Vanity prefix %q cannot match %s key IDs (first character after role must be one of \"ABCD\")", vanity, alg)
+	}
 
-	ncpu := runtime.NumCPU()
+	var rr io.Reader = rand.Reader
+	if entropy != "" {
+		f, err := os.Open(entropy)
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer f.Close()
+		rr = &lockedReader{r: f}
+	}
 
-	// Work channel
-	wch := make(chan struct{})
-	defer close(wch)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
-	// Found solution
-	found := make(chan KeyPair)
+	workers := runtime.GOMAXPROCS(0)
+	if workers < 1 {
+		workers = 1
+	}
 
-	// Start NumCPU go routines.
-	for i := 0; i < ncpu; i++ {
+	var attempts atomic.Int64
+	found := make(chan nkeys.KeyPair, 1)
+	errCh := make(chan error, 1)
+	var wg sync.WaitGroup
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
 		go func() {
-			for range wch {
-				kp := genKeyPair(pre, entropy)
-				pub, _ := kp.PublicKey()
-				if strings.HasPrefix(pub[1:], vanity) {
-					found <- kp
+			defer wg.Done()
+			for {
+				if ctx.Err() != nil {
+					return
+				}
+				if int(attempts.Add(1)) > max {
+					return
+				}
+				kp, err := nkeys.CreatePairWithAlgAndRand(pre, alg, rr)
+				if err != nil {
+					select {
+					case errCh <- err:
+						cancel()
+					default:
+					}
+					return
+				}
+				id, err := kp.ID()
+				if err != nil {
+					continue
+				}
+				if strings.HasPrefix(vanityTarget(id, alg), vanity) {
+					select {
+					case found <- kp:
+						cancel()
+					default:
+					}
 					return
 				}
 			}
 		}()
 	}
 
-	// Run through max iterations.
-	for i := 0; i < max; i++ {
-		spin := spinners[i%len(spinners)]
-		fmt.Fprintf(os.Stderr, "\r\033[mcomputing\033[m %s ", string(spin))
-		wch <- struct{}{}
-		select {
-		case kp := <-found:
-			fmt.Fprintf(os.Stderr, "\r")
-			return kp
-		default:
-		}
+	wg.Wait()
+	select {
+	case kp := <-found:
+		return kp
+	default:
 	}
-
-	fmt.Fprintf(os.Stderr, "\r")
-	log.Fatalf("Failed to generate prefix after %d attempts", max)
-	return nil
+	select {
+	case err := <-errCh:
+		log.Fatalf("Error creating %s (%s): %v", pre, alg, err)
+		return nil
+	default:
+		log.Fatalf("Failed to generate prefix after %d attempts", max)
+		return nil
+	}
 }
 
-func readKeyFile(filename string) []byte {
-	var key []byte
+func readSeedFile(filename string) []byte {
+	return readKeyFileMatching(filename, func(line []byte) bool {
+		return nkeys.Prefix(string(line)) == nkeys.PrefixByteSeed
+	}, "seed")
+}
+
+func readPublicKeyFile(filename string) []byte {
+	return readKeyFileMatching(filename, func(line []byte) bool {
+		return nkeys.IsValidPublicKey(string(line))
+	}, "public key")
+}
+
+func readKeyFileMatching(filename string, match func([]byte) bool, kind string) []byte {
 	contents, err := os.ReadFile(filename)
 	if err != nil {
 		log.Fatal(err)
@@ -329,16 +622,15 @@ func readKeyFile(filename string) []byte {
 
 	lines := bytes.Split(contents, []byte("\n"))
 	for _, line := range lines {
-		if nkeys.IsValidEncoding(line) {
-			key = make([]byte, len(line))
-			copy(key, line)
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) > 0 && match(trimmed) {
+			key := make([]byte, len(trimmed))
+			copy(key, trimmed)
 			return key
 		}
 	}
-	if key == nil {
-		log.Fatalf("Could not find a valid key")
-	}
-	return key
+	log.Fatalf("Could not find a valid %s", kind)
+	return nil
 }
 
 func wipeSlice(buf []byte) {
