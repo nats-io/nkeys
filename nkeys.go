@@ -28,7 +28,7 @@ const Version = "0.5.0"
 
 // FIPS 204 ML-DSA domain-separation context strings used across the NATS ecosystem.
 // Using distinct contexts prevents signing-oracle and cross-protocol signature reuse
-// between challenge-response authentication, JWTs, xkv2, and application signatures.
+// between challenge-response authentication, xkv2, and empty-context signatures (RFC 9964 JWTs and applications).
 const (
 	// MaxContextLength is the maximum FIPS 204 ML-DSA context length in bytes.
 	MaxContextLength = 255
@@ -38,8 +38,6 @@ const (
 	ContextLeafAuthNonceV1 = "NATS leaf auth nonce v1"
 	// ContextProxyAuthNonceV1 is the ML-DSA context for NATS trusted proxy CONNECT nonce challenges.
 	ContextProxyAuthNonceV1 = "NATS proxy auth nonce v1"
-	// ContextJWTV2 is the ML-DSA context for NATS JWT v2 signatures.
-	ContextJWTV2 = "NATS jwt v2"
 )
 
 // KeyPair provides the central interface to nkeys.
