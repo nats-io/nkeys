@@ -45,18 +45,12 @@ func testCurveV2(t *testing.T, kp KeyPair) {
 	if len(seed) != maxEncodedSeedLen || !strings.HasPrefix(string(seed), "SXPQW") {
 		t.Fatalf("Expected %d-char SXPQW... seed, got len=%d %q", maxEncodedSeedLen, len(seed), seed)
 	}
-	alg, _, err := DecodeWithAlg(PrefixByteSeed, seed)
+	alg, _, err := Decode(PrefixByteSeed, seed)
 	if err != nil || alg != AlgXWingMLDSA44 {
-		t.Fatalf("DecodeWithAlg(PrefixByteSeed) = (%v, %v), want (%v, nil)", alg, err, AlgXWingMLDSA44)
+		t.Fatalf("Decode(PrefixByteSeed) = (%v, %v), want (%v, nil)", alg, err, AlgXWingMLDSA44)
 	}
-	if pb, salg, _, err := DecodeSeedWithAlg(seed); err != nil || pb != PrefixByteCurve || salg != AlgXWingMLDSA44 {
-		t.Fatalf("DecodeSeedWithAlg failed: pb=%v alg=%v err=%v", pb, salg, err)
-	}
-	if _, err := Decode(PrefixByteSeed, seed); !errors.Is(err, ErrInvalidAlgorithm) {
-		t.Fatalf("Decode(PrefixByteSeed, xwing) = %v, want %v", err, ErrInvalidAlgorithm)
-	}
-	if _, _, err := DecodeSeed(seed); !errors.Is(err, ErrInvalidAlgorithm) {
-		t.Fatalf("DecodeSeed(xwing) = %v, want %v", err, ErrInvalidAlgorithm)
+	if pb, salg, _, err := DecodeSeed(seed); err != nil || pb != PrefixByteCurve || salg != AlgXWingMLDSA44 {
+		t.Fatalf("DecodeSeed failed: pb=%v alg=%v err=%v", pb, salg, err)
 	}
 
 	// Check public key
@@ -108,7 +102,7 @@ func testCurveV2(t *testing.T, kp KeyPair) {
 	}
 
 	// Seal & Open both directions (empty + non-empty payloads)
-	rkp, err := CreatePairWithAlg(PrefixByteCurve, AlgXWingMLDSA44)
+	rkp, err := CreatePair(PrefixByteCurve, AlgXWingMLDSA44)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +147,7 @@ func testCurveV2(t *testing.T, kp KeyPair) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, _ := CreatePairWithAlg(PrefixByteCurve, AlgXWingMLDSA44)
+	other, _ := CreatePair(PrefixByteCurve, AlgXWingMLDSA44)
 	otherPub, _ := other.PublicKey()
 	if _, err := rkp.Open(ct, otherPub); !errors.Is(err, ErrCouldNotDecrypt) {
 		t.Fatalf("Open with wrong sender = %v, want %v", err, ErrCouldNotDecrypt)
@@ -199,21 +193,15 @@ func testCurveV1(t *testing.T, kp KeyPair) {
 	if err != nil {
 		t.Fatalf("Unexpected error retrieving seed: %v", err)
 	}
-	alg, _, err := DecodeWithAlg(PrefixByteSeed, seed)
+	alg, _, err := Decode(PrefixByteSeed, seed)
 	if err != nil {
 		t.Fatalf("Expected a proper seed string, got %s with err: %v", seed, err)
 	}
 	if alg != AlgX25519 {
 		t.Fatalf("Expected AlgX25519, got %v", alg)
 	}
-	if pb, salg, _, err := DecodeSeedWithAlg(seed); err != nil || pb != PrefixByteCurve || salg != AlgX25519 {
+	if pb, salg, _, err := DecodeSeed(seed); err != nil || pb != PrefixByteCurve || salg != AlgX25519 {
 		t.Fatalf("Expected a proper seed string, got %s", seed)
-	}
-	if _, err := Decode(PrefixByteSeed, seed); err != nil {
-		t.Fatalf("Decode(PrefixByteSeed, x25519): %v", err)
-	}
-	if pb, _, err := DecodeSeed(seed); err != nil || pb != PrefixByteCurve {
-		t.Fatalf("DecodeSeed(x25519): pb=%v err=%v", pb, err)
 	}
 	if kp.Algorithm() != AlgX25519 || kp.Algorithm() == AlgEd25519 || kp.Algorithm().String() != "x25519" {
 		t.Fatalf("Expected Algorithm() = AlgX25519 (\"x25519\"), got %v (%q)", kp.Algorithm(), kp.Algorithm().String())
@@ -252,12 +240,12 @@ func testCurveV1(t *testing.T, kp KeyPair) {
 	if got := Algorithm(string(private)); got != AlgX25519 {
 		t.Fatalf("Algorithm(x25519 private) = %v, want %v", got, AlgX25519)
 	}
-	if decAlg, decRaw, err := DecodeWithAlg(PrefixBytePrivate, private); err != nil || decAlg != AlgX25519 || len(decRaw) != curveKeyLen {
-		t.Fatalf("DecodeWithAlg(x25519 private) = (%v, len=%d, %v), want (%v, %d, nil)", decAlg, len(decRaw), err, AlgX25519, curveKeyLen)
+	if decAlg, decRaw, err := Decode(PrefixBytePrivate, private); err != nil || decAlg != AlgX25519 || len(decRaw) != curveKeyLen {
+		t.Fatalf("Decode(x25519 private) = (%v, len=%d, %v), want (%v, %d, nil)", decAlg, len(decRaw), err, AlgX25519, curveKeyLen)
 	}
 
 	// Seal
-	rkp, _ := CreatePairWithAlg(PrefixByteCurve, AlgX25519)
+	rkp, _ := CreatePair(PrefixByteCurve, AlgX25519)
 	rpub, _ := rkp.PublicKey()
 
 	msg := []byte("Hello xkeys!")
@@ -276,7 +264,7 @@ func testCurveV1(t *testing.T, kp KeyPair) {
 }
 
 func TestCurveFromCreateCurveKeys(t *testing.T) {
-	kp, err := CreateCurveKeys()
+	kp, err := CreateCurveKeys(AlgX25519)
 	if err != nil {
 		t.Fatalf("Expected nil error on CreateCurveKeys, received %v", err)
 	}
@@ -287,7 +275,7 @@ func TestCurveFromCreateCurveKeys(t *testing.T) {
 }
 
 func TestCurveFromCreatePair(t *testing.T) {
-	kp, err := CreatePair(PrefixByteCurve)
+	kp, err := CreatePair(PrefixByteCurve, AlgX25519)
 	if err != nil {
 		t.Fatalf("Expected nil error on CreatePair, received %v", err)
 	}
@@ -298,17 +286,17 @@ func TestCurveFromCreatePair(t *testing.T) {
 }
 
 func TestCurveXWingExplicit(t *testing.T) {
-	kp, err := CreatePairWithAlg(PrefixByteCurve, AlgXWingMLDSA44)
+	kp, err := CreatePair(PrefixByteCurve, AlgXWingMLDSA44)
 	if err != nil {
-		t.Fatalf("CreatePairWithAlg(Curve, XWingMLDSA44): %v", err)
+		t.Fatalf("CreatePair(Curve, XWingMLDSA44): %v", err)
 	}
 	testCurveV2(t, kp)
 }
 
 func TestCurveX25519Explicit(t *testing.T) {
-	kp, err := CreatePairWithAlg(PrefixByteCurve, AlgX25519)
+	kp, err := CreatePair(PrefixByteCurve, AlgX25519)
 	if err != nil {
-		t.Fatalf("CreatePairWithAlg(Curve, X25519): %v", err)
+		t.Fatalf("CreatePair(Curve, X25519): %v", err)
 	}
 	testCurveV1(t, kp)
 }
@@ -316,7 +304,7 @@ func TestCurveX25519Explicit(t *testing.T) {
 func TestCurveFromSeed(t *testing.T) {
 	for _, alg := range []Alg{AlgX25519, AlgXWingMLDSA44} {
 		t.Run(alg.String(), func(t *testing.T) {
-			kp, err := CreatePairWithAlg(PrefixByteCurve, alg)
+			kp, err := CreatePair(PrefixByteCurve, alg)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -342,11 +330,11 @@ func TestCurveFromSeed(t *testing.T) {
 }
 
 func TestCurveCrossAlgorithmRejected(t *testing.T) {
-	v1KP, err := CreatePairWithAlg(PrefixByteCurve, AlgX25519)
+	v1KP, err := CreatePair(PrefixByteCurve, AlgX25519)
 	if err != nil {
 		t.Fatal(err)
 	}
-	v2KP, err := CreatePairWithAlg(PrefixByteCurve, AlgXWingMLDSA44)
+	v2KP, err := CreatePair(PrefixByteCurve, AlgXWingMLDSA44)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,11 +374,11 @@ func TestCurveV1WireCompatibilityWithNaClBox(t *testing.T) {
 	nonce := bytes.Repeat([]byte{0x33}, curveNonceLen)
 	msg := []byte("wire-compatible xkv1 payload")
 
-	senderKP, err := FromRawSeed(PrefixByteCurve, senderSeed)
+	senderKP, err := FromRawSeed(PrefixByteCurve, AlgX25519, senderSeed)
 	if err != nil {
 		t.Fatal(err)
 	}
-	recipKP, err := FromRawSeed(PrefixByteCurve, recipSeed)
+	recipKP, err := FromRawSeed(PrefixByteCurve, AlgX25519, recipSeed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -428,7 +416,7 @@ func TestCurveV1WireCompatibilityWithNaClBox(t *testing.T) {
 func TestCurveFromKeyPair(t *testing.T) {
 	for _, alg := range []Alg{AlgX25519, AlgXWingMLDSA44} {
 		t.Run(alg.String(), func(t *testing.T) {
-			kp, _ := CreatePairWithAlg(PrefixByteCurve, alg)
+			kp, _ := CreatePair(PrefixByteCurve, alg)
 			if _, err := kp.Sign([]byte("hello")); !errors.Is(err, ErrInvalidCurveKeyOperation) {
 				t.Fatalf("Expected %v but got %v", ErrInvalidCurveKeyOperation, err)
 			}
@@ -442,7 +430,7 @@ func TestCurveFromKeyPair(t *testing.T) {
 func TestCurvePublic(t *testing.T) {
 	for _, alg := range []Alg{AlgX25519, AlgXWingMLDSA44} {
 		t.Run(alg.String(), func(t *testing.T) {
-			kp, _ := CreatePairWithAlg(PrefixByteCurve, alg)
+			kp, _ := CreatePair(PrefixByteCurve, alg)
 			pk, err := kp.PublicKey()
 			if err != nil {
 				t.Fatalf("Unexpected public key error: %v", err)
@@ -466,8 +454,8 @@ func TestCurvePublic(t *testing.T) {
 
 // Seal and Open must reject low-order Curve25519 keys (including the all-zero key).
 func TestCurveRejectsLowOrderX25519Keys(t *testing.T) {
-	kp, _ := CreatePairWithAlg(PrefixByteCurve, AlgX25519)
-	rkp, _ := CreatePairWithAlg(PrefixByteCurve, AlgX25519)
+	kp, _ := CreatePair(PrefixByteCurve, AlgX25519)
+	rkp, _ := CreatePair(PrefixByteCurve, AlgX25519)
 	rpub, _ := rkp.PublicKey()
 
 	msg := []byte("Empty public better not work!")
@@ -483,7 +471,7 @@ func TestCurveRejectsLowOrderX25519Keys(t *testing.T) {
 		{0xec, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f},
 	}
 	for i, pt := range lowOrderPoints {
-		epub, _ := Encode(PrefixByteCurve, pt[:])
+		epub, _ := Encode(PrefixByteCurve, AlgX25519, pt[:])
 		if _, err := kp.Seal(msg, string(epub)); !errors.Is(err, ErrInvalidRecipient) {
 			t.Fatalf("low-order point %d: Seal err = %v, want %v", i, err, ErrInvalidRecipient)
 		}
@@ -495,7 +483,7 @@ func TestCurveRejectsLowOrderX25519Keys(t *testing.T) {
 
 // Seal and Open must reject curve keys of the wrong length instead of panicking.
 func TestCurveRejectsWrongLengthKeys(t *testing.T) {
-	kp, err := CreatePairWithAlg(PrefixByteCurve, AlgX25519)
+	kp, err := CreatePair(PrefixByteCurve, AlgX25519)
 	if err != nil {
 		t.Fatalf("Unexpected error creating curve keys: %v", err)
 	}
@@ -544,7 +532,7 @@ func TestCurveRejectsWrongLengthKeys(t *testing.T) {
 
 // Legacy X25519 curve public keys keep the decoding leniency for line breaks.
 func TestCurveKeysWithIgnoredCharacters(t *testing.T) {
-	kp, err := CreatePairWithAlg(PrefixByteCurve, AlgX25519)
+	kp, err := CreatePair(PrefixByteCurve, AlgX25519)
 	if err != nil {
 		t.Fatalf("Unexpected error creating curve keys: %v", err)
 	}
@@ -552,7 +540,7 @@ func TestCurveKeysWithIgnoredCharacters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Unexpected error retrieving public key: %v", err)
 	}
-	rkp, err := CreatePairWithAlg(PrefixByteCurve, AlgX25519)
+	rkp, err := CreatePair(PrefixByteCurve, AlgX25519)
 	if err != nil {
 		t.Fatalf("Unexpected error creating curve keys: %v", err)
 	}
@@ -591,11 +579,11 @@ func BenchmarkXKeySealOpen(b *testing.B) {
 	msg := make([]byte, 1024)
 	rand.Read(msg)
 	for _, alg := range []Alg{AlgX25519, AlgXWingMLDSA44} {
-		sender, err := CreatePairWithAlg(PrefixByteCurve, alg)
+		sender, err := CreatePair(PrefixByteCurve, alg)
 		if err != nil {
 			b.Fatal(err)
 		}
-		recip, err := CreatePairWithAlg(PrefixByteCurve, alg)
+		recip, err := CreatePair(PrefixByteCurve, alg)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -628,13 +616,13 @@ func TestCurveCreateWithRandDeterministicAndShort(t *testing.T) {
 	raw := bytes.Repeat([]byte{0x42}, curveKeyLen)
 	for _, alg := range []Alg{AlgX25519, AlgXWingMLDSA44} {
 		t.Run(alg.String(), func(t *testing.T) {
-			a, err := CreatePairWithAlgAndRand(PrefixByteCurve, alg, bytes.NewReader(raw))
+			a, err := CreatePairWithRand(PrefixByteCurve, alg, bytes.NewReader(raw))
 			if err != nil {
-				t.Fatalf("CreatePairWithAlgAndRand(%v): %v", alg, err)
+				t.Fatalf("CreatePairWithRand(%v): %v", alg, err)
 			}
-			b, err := FromRawSeedWithAlg(PrefixByteCurve, alg, raw)
+			b, err := FromRawSeed(PrefixByteCurve, alg, raw)
 			if err != nil {
-				t.Fatalf("FromRawSeedWithAlg(%v): %v", alg, err)
+				t.Fatalf("FromRawSeed(%v): %v", alg, err)
 			}
 			pa, _ := a.PublicKey()
 			pb, _ := b.PublicKey()
@@ -643,7 +631,7 @@ func TestCurveCreateWithRandDeterministicAndShort(t *testing.T) {
 			}
 
 			// Short reader must fail and return a genuinely nil KeyPair interface.
-			kp, err := CreatePairWithAlgAndRand(PrefixByteCurve, alg, bytes.NewReader(raw[:10]))
+			kp, err := CreatePairWithRand(PrefixByteCurve, alg, bytes.NewReader(raw[:10]))
 			if !errors.Is(err, io.ErrUnexpectedEOF) {
 				t.Fatalf("%v short reader err = %v, want %v", alg, err, io.ErrUnexpectedEOF)
 			}
@@ -658,15 +646,15 @@ func TestCurveCreateWithRandDeterministicAndShort(t *testing.T) {
 // (passing HPKE decapsulation and AES-256-GCM authentication) and mutates the
 // inner ML-DSA-44 signature to directly exercise sender signature verification.
 func TestCurveV2SenderSignatureChecked(t *testing.T) {
-	alice, err := CreatePairWithAlg(PrefixByteCurve, AlgXWingMLDSA44)
+	alice, err := CreatePair(PrefixByteCurve, AlgXWingMLDSA44)
 	if err != nil {
 		t.Fatal(err)
 	}
-	bob, err := CreatePairWithAlg(PrefixByteCurve, AlgXWingMLDSA44)
+	bob, err := CreatePair(PrefixByteCurve, AlgXWingMLDSA44)
 	if err != nil {
 		t.Fatal(err)
 	}
-	mallory, err := CreatePairWithAlg(PrefixByteCurve, AlgXWingMLDSA44)
+	mallory, err := CreatePair(PrefixByteCurve, AlgXWingMLDSA44)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -741,11 +729,11 @@ func TestCurveV2SenderSignatureChecked(t *testing.T) {
 func TestCurveConcurrentSealOpen(t *testing.T) {
 	for _, alg := range []Alg{AlgXWingMLDSA44, AlgX25519} {
 		t.Run(alg.String(), func(t *testing.T) {
-			sender, err := CreatePairWithAlg(PrefixByteCurve, alg)
+			sender, err := CreatePair(PrefixByteCurve, alg)
 			if err != nil {
 				t.Fatal(err)
 			}
-			recip, err := CreatePairWithAlg(PrefixByteCurve, alg)
+			recip, err := CreatePair(PrefixByteCurve, alg)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -780,11 +768,11 @@ func TestCurveConcurrentSealOpen(t *testing.T) {
 func TestCurveWipeAllMethods(t *testing.T) {
 	for _, alg := range []Alg{AlgXWingMLDSA44, AlgX25519} {
 		t.Run(alg.String(), func(t *testing.T) {
-			kp, err := CreatePairWithAlg(PrefixByteCurve, alg)
+			kp, err := CreatePair(PrefixByteCurve, alg)
 			if err != nil {
 				t.Fatal(err)
 			}
-			peer, err := CreatePairWithAlg(PrefixByteCurve, alg)
+			peer, err := CreatePair(PrefixByteCurve, alg)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -826,12 +814,12 @@ func TestCurveWipeAllMethods(t *testing.T) {
 }
 
 func TestCurveXPQWMalformedPublicKeys(t *testing.T) {
-	kp, err := CreatePairWithAlg(PrefixByteCurve, AlgXWingMLDSA44)
+	kp, err := CreatePair(PrefixByteCurve, AlgXWingMLDSA44)
 	if err != nil {
 		t.Fatal(err)
 	}
 	pub, _ := kp.PublicKey()
-	_, rawPub, err := DecodeWithAlg(PrefixByteCurve, []byte(pub))
+	_, rawPub, err := Decode(PrefixByteCurve, []byte(pub))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -841,7 +829,7 @@ func TestCurveXPQWMalformedPublicKeys(t *testing.T) {
 	for i := 0; i < 1184; i++ {
 		badKEM[i] = 0xFF
 	}
-	badKEMStr, err := EncodeWithAlg(PrefixByteCurve, AlgXWingMLDSA44, badKEM)
+	badKEMStr, err := Encode(PrefixByteCurve, AlgXWingMLDSA44, badKEM)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -857,7 +845,7 @@ func TestCurveXPQWMalformedPublicKeys(t *testing.T) {
 
 	// Wrong composite length (too short / too long).
 	for _, raw := range [][]byte{rawPub[:len(rawPub)-1], append(append([]byte(nil), rawPub...), 0)} {
-		enc, err := EncodeWithAlg(PrefixByteCurve, AlgXWingMLDSA44, raw)
+		enc, err := Encode(PrefixByteCurve, AlgXWingMLDSA44, raw)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -875,17 +863,17 @@ func TestCurveErrorPaths(t *testing.T) {
 	if kp, err := FromCurveSeed([]byte("not-a-seed")); err == nil || kp != nil {
 		t.Fatalf("FromCurveSeed(bad) = (%v, %v), want (nil, err)", kp, err)
 	}
-	user, _ := CreateUser()
+	user, _ := CreateUser(AlgEd25519)
 	userSeed, _ := user.Seed()
 	if kp, err := FromCurveSeed(userSeed); !errors.Is(err, ErrInvalidCurveSeed) || kp != nil {
 		t.Fatalf("FromCurveSeed(user) = (%v, %v), want (nil, %v)", kp, err, ErrInvalidCurveSeed)
 	}
-	if kp, err := createCurvePairWithAlgAndRand(AlgMLDSA44, nil); !errors.Is(err, ErrInvalidAlgorithm) || kp != nil {
-		t.Fatalf("createCurvePairWithAlgAndRand(MLDSA44) = (%v, %v), want (nil, %v)", kp, err, ErrInvalidAlgorithm)
+	if kp, err := createCurvePairWithRand(AlgMLDSA44, nil); !errors.Is(err, ErrInvalidAlgorithm) || kp != nil {
+		t.Fatalf("createCurvePairWithRand(MLDSA44) = (%v, %v), want (nil, %v)", kp, err, ErrInvalidAlgorithm)
 	}
 
 	// xkv1 sealV1 and openV1 edge cases (nil reader, short reader, bad recipient/sender, short/tampered ct).
-	v1, err := CreatePairWithAlg(PrefixByteCurve, AlgX25519)
+	v1, err := CreatePair(PrefixByteCurve, AlgX25519)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -919,7 +907,7 @@ func TestCurveErrorPaths(t *testing.T) {
 	}
 
 	// xkv2 openV2 short-input and bad-sender error paths.
-	v2, err := CreatePairWithAlg(PrefixByteCurve, AlgXWingMLDSA44)
+	v2, err := CreatePair(PrefixByteCurve, AlgXWingMLDSA44)
 	if err != nil {
 		t.Fatal(err)
 	}

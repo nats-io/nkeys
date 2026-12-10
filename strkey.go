@@ -22,6 +22,7 @@ import (
 	"crypto/sha512"
 	"encoding/base32"
 	"encoding/binary"
+	"strings"
 )
 
 // PrefixByte is a lead byte representing the key role (top 5 bits).
@@ -61,27 +62,27 @@ const (
 type Alg byte
 
 const (
-	// AlgEd25519 is classical Ed25519 for signing keys (default for Create*).
-	AlgEd25519 Alg = 0
+	// AlgUnknown represents an unknown, unset, or invalid algorithm (zero value).
+	AlgUnknown Alg = iota
+
+	// AlgEd25519 is classical Ed25519 for signing keys.
+	AlgEd25519
 
 	// AlgMLDSA44 is NIST FIPS 204 ML-DSA-44 (NIST Category 2).
-	AlgMLDSA44 Alg = 1
+	AlgMLDSA44
 
 	// AlgMLDSA65 is NIST FIPS 204 ML-DSA-65 (NIST Category 3).
-	AlgMLDSA65 Alg = 2
+	AlgMLDSA65
 
 	// AlgMLDSA87 is NIST FIPS 204 ML-DSA-87 (NIST Category 5 / CNSA 2.0).
-	AlgMLDSA87 Alg = 3
+	AlgMLDSA87
 
-	// AlgX25519 is classical X25519 for curve encryption keys (PrefixByteCurve, default for CreateCurveKeys).
-	AlgX25519 Alg = 4
+	// AlgX25519 is classical X25519 for curve encryption keys (PrefixByteCurve).
+	AlgX25519
 
 	// AlgXWingMLDSA44 is authenticated composite X-Wing (MLKEM768-X25519) + ML-DSA-44
 	// for post-quantum curve encryption keys (PrefixByteCurve).
-	AlgXWingMLDSA44 Alg = 5
-
-	// AlgUnknown represents an unknown or invalid algorithm.
-	AlgUnknown Alg = 0xFF
+	AlgXWingMLDSA44
 )
 
 // RFC 4648 Base32 indices for the <Role>PQ<Param> post-quantum wire header.
@@ -119,6 +120,28 @@ func (a Alg) String() string {
 		return "xwing-ml-dsa-44"
 	default:
 		return "unknown"
+	}
+}
+
+// ParseAlg parses a canonical algorithm name (as returned by Alg.String(),
+// case-insensitively with leading/trailing whitespace trimmed) into an Alg.
+// Unrecognized names and "unknown" return (AlgUnknown, ErrInvalidAlgorithm).
+func ParseAlg(s string) (Alg, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "ed25519":
+		return AlgEd25519, nil
+	case "ml-dsa-44":
+		return AlgMLDSA44, nil
+	case "ml-dsa-65":
+		return AlgMLDSA65, nil
+	case "ml-dsa-87":
+		return AlgMLDSA87, nil
+	case "x25519":
+		return AlgX25519, nil
+	case "xwing-ml-dsa-44":
+		return AlgXWingMLDSA44, nil
+	default:
+		return AlgUnknown, ErrInvalidAlgorithm
 	}
 }
 
@@ -363,23 +386,9 @@ func encodeRaw(header, src []byte) []byte {
 	return buf
 }
 
-// Encode encodes a classical raw key or payload (Ed25519 for signing/private prefixes, X25519 for
-// PrefixByteCurve) with the role prefix and crc16, then base32 encodes.
-// Use EncodeSeed for seeds, or EncodeWithAlg for post-quantum keys.
-func Encode(prefix PrefixByte, src []byte) ([]byte, error) {
-	alg := AlgEd25519
-	if prefix == PrefixByteCurve {
-		alg = AlgX25519
-	}
-	return EncodeWithAlg(prefix, alg, src)
-}
-
-// EncodeWithAlg encodes a raw key or payload with the role prefix, algorithm header, and crc16,
-// then base32 encodes. Use EncodeSeedWithAlg for seeds.
-//
-// NOTE: The *WithAlg functions are temporary for v0.5.x backward compatibility and will most
-// likely change (consolidating into the primary functions) in v1.0.0.
-func EncodeWithAlg(prefix PrefixByte, alg Alg, src []byte) ([]byte, error) {
+// Encode encodes a raw key or payload with the role prefix, algorithm header, and crc16,
+// then base32 encodes. Use EncodeSeed for seeds.
+func Encode(prefix PrefixByte, alg Alg, src []byte) ([]byte, error) {
 	hdr, err := encodeHeader(prefix, alg, false)
 	if err != nil {
 		return nil, err
@@ -387,25 +396,11 @@ func EncodeWithAlg(prefix PrefixByte, alg Alg, src []byte) ([]byte, error) {
 	return encodeRaw(hdr, src), nil
 }
 
-// EncodeSeed encodes a classical raw 32-byte seed (Ed25519 for signing prefixes, X25519 for
-// PrefixByteCurve) with the seed prefix, public role prefix, and crc16, then base32 encodes.
-// `src` must be 32 bytes long. Use EncodeSeedWithAlg for post-quantum seeds.
-func EncodeSeed(public PrefixByte, src []byte) ([]byte, error) {
-	alg := AlgEd25519
-	if public == PrefixByteCurve {
-		alg = AlgX25519
-	}
-	return EncodeSeedWithAlg(public, alg, src)
-}
-
-// EncodeSeedWithAlg encodes a raw 32-byte seed with the seed prefix, public role prefix,
+// EncodeSeed encodes a raw 32-byte seed with the seed prefix, public role prefix,
 // algorithm header, and crc16, then base32 encodes. `src` must be 32 bytes long.
 //   - Classical (Ed25519 / X25519): 2-byte header -> 58 chars (S<Role>A...)
 //   - Post-Quantum (ML-DSA-44/65/87, X-Wing+ML-DSA-44): 4-byte header -> 61 chars (S<Role>PQ<Param>...)
-//
-// NOTE: The *WithAlg functions are temporary for v0.5.x backward compatibility and will most
-// likely change (consolidating into the primary functions) in v1.0.0.
-func EncodeSeedWithAlg(public PrefixByte, alg Alg, src []byte) ([]byte, error) {
+func EncodeSeed(public PrefixByte, alg Alg, src []byte) ([]byte, error) {
 	if err := checkValidPublicPrefixByte(public); err != nil {
 		return nil, err
 	}
@@ -492,31 +487,13 @@ func decode(src []byte) ([]byte, error) {
 	return raw[:n-2], nil
 }
 
-// Decode decodes a classical canonical base32 string (Ed25519 / X25519), checks crc16,
-// enforces the expected role prefix, and returns the raw payload.
-// Post-quantum keys return ErrInvalidAlgorithm; use DecodeWithAlg, FromPublicKey, or FromSeed instead.
-func Decode(expectedPrefix PrefixByte, src []byte) ([]byte, error) {
-	alg, out, err := DecodeWithAlg(expectedPrefix, src)
-	if err != nil {
-		return nil, err
-	}
-	if alg.IsPostQuantum() {
-		clear(out)
-		return nil, ErrInvalidAlgorithm
-	}
-	return out, nil
-}
-
-// DecodeWithAlg decodes the canonical base32 string, checks crc16, enforces the expected role prefix,
+// Decode decodes the canonical base32 string, checks crc16, enforces the expected role prefix,
 // and returns the algorithm and raw payload.
-// For PrefixByteSeed, DecodeWithAlg returns the seed's algorithm and 32-byte raw seed (equivalent to DecodeSeedWithAlg).
-// Note: DecodeWithAlg does not distinguish full post-quantum public keys from post-quantum hash IDs,
+// For PrefixByteSeed, Decode returns the seed's algorithm and 32-byte raw seed (equivalent to DecodeSeed).
+// Note: Decode does not distinguish full post-quantum public keys from post-quantum hash IDs,
 // and for keys and IDs it does not check that the payload length matches the algorithm;
 // use FromPublicKey, Inspect, IsValidPublic*Key, or IsValid*ID to validate a key or an ID.
-//
-// NOTE: The *WithAlg functions are temporary for v0.5.x backward compatibility and will most
-// likely change (consolidating into the primary functions) in v1.0.0.
-func DecodeWithAlg(expectedPrefix PrefixByte, src []byte) (Alg, []byte, error) {
+func Decode(expectedPrefix PrefixByte, src []byte) (Alg, []byte, error) {
 	if err := checkValidPrefixByte(expectedPrefix); err != nil {
 		return AlgUnknown, nil, err
 	}
@@ -599,31 +576,11 @@ func decodeSeedRaw(raw []byte) (PrefixByte, Alg, []byte, error) {
 	return PrefixByteSeed, AlgUnknown, nil, ErrInvalidSeed
 }
 
-// DecodeSeed decodes a classical canonical base32 seed (Ed25519 / X25519), checks crc16,
-// enforces the prefix is a seed with a valid public role type, and returns the public role
-// prefix and raw 32-byte seed. Leading and trailing whitespace is trimmed to support
-// file/environment inputs; embedded whitespace is rejected.
-// Post-quantum seeds return ErrInvalidAlgorithm; use DecodeSeedWithAlg or FromSeed instead.
-func DecodeSeed(src []byte) (PrefixByte, []byte, error) {
-	pre, alg, out, err := DecodeSeedWithAlg(src)
-	if err != nil {
-		return PrefixByteSeed, nil, err
-	}
-	if alg.IsPostQuantum() {
-		clear(out)
-		return PrefixByteSeed, nil, ErrInvalidAlgorithm
-	}
-	return pre, out, nil
-}
-
-// DecodeSeedWithAlg decodes the canonical base32 string, checks crc16, enforces the prefix is a seed
+// DecodeSeed decodes the canonical base32 string, checks crc16, enforces the prefix is a seed
 // with a valid public role type and algorithm, and returns the public role prefix, algorithm,
 // and raw 32-byte seed. Leading and trailing whitespace is trimmed to support file/environment
 // inputs; embedded whitespace is rejected.
-//
-// NOTE: The *WithAlg functions are temporary for v0.5.x backward compatibility and will most
-// likely change (consolidating into the primary functions) in v1.0.0.
-func DecodeSeedWithAlg(src []byte) (PrefixByte, Alg, []byte, error) {
+func DecodeSeed(src []byte) (PrefixByte, Alg, []byte, error) {
 	src = bytes.TrimSpace(src)
 	if len(src) == 0 || len(src) > maxEncodedSeedLen {
 		return PrefixByteSeed, AlgUnknown, nil, ErrInvalidSeed
