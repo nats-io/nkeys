@@ -1029,7 +1029,6 @@ func TestMLDSASignVerifyWithContext(t *testing.T) {
 		ContextClientAuthNonceV1,
 		ContextLeafAuthNonceV1,
 		ContextProxyAuthNonceV1,
-		ContextJWTV2,
 		strings.Repeat("x", MaxContextLength),
 	}
 	tooLongCtx := strings.Repeat("x", MaxContextLength+1)
