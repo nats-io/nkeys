@@ -507,11 +507,11 @@ func buildTestVectors(t *testing.T, existingXKeyCTs map[string]string) testVecto
 			ctx:     ContextProxyAuthNonceV1,
 		},
 		{
-			name:    "ml-dsa-87-jwt-v2",
-			prefix:  PrefixByteOperator,
+			name:    "ml-dsa-87-client-auth-nonce",
+			prefix:  PrefixByteUser,
 			alg:     AlgMLDSA87,
 			seedHex: "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f",
-			ctx:     ContextJWTV2,
+			ctx:     ContextClientAuthNonceV1,
 		},
 	}
 	for _, cs := range ctxSpecs {

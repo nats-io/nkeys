@@ -127,9 +127,8 @@ err = pubUser.VerifyWithContext(nonce, nonceSig, nkeys.ContextClientAuthNonceV1)
 | `ContextClientAuthNonceV1` | `"NATS client auth nonce v1"` | Client `CONNECT.sig` nonce challenge |
 | `ContextLeafAuthNonceV1` | `"NATS leaf auth nonce v1"` | Leafnode `CONNECT.sig` nonce challenge |
 | `ContextProxyAuthNonceV1` | `"NATS proxy auth nonce v1"` | Trusted proxy `CONNECT.proxy_sig` challenge |
-| `ContextJWTV2` | `"NATS jwt v2"` | NATS JWT v2 (`jwt/v2`) ML-DSA signatures |
 | *(internal)* | `"NATS nkeys xkv2 sender"` | `xkv2` (`AlgXWingMLDSA44`) sender authentication |
-| `""` *(empty)* | `""` | Raw `Sign`/`Verify` (application signatures) |
+| `""` *(empty)* | `""` | Raw `Sign`/`Verify` (RFC 9964 JWTs and application signatures) |
 
 ## Curve Keys / XKeys (`xkv2` and `xkv1`)
 
@@ -173,6 +172,14 @@ NKeys provides helpers to convert keys to and from standard RFC 5280 PKIX (`PUBL
 
 PEM/PKIX helpers support `AlgEd25519`, `AlgMLDSA44`, `AlgMLDSA65`, `AlgMLDSA87`, and `AlgX25519`. Composite `AlgXWingMLDSA44` keys do not have a standard X.509/PKCS#8 encoding and return `ErrInvalidAlgorithm`.
 
+`FromPrivateKeyPEM` reads ML-DSA private keys in the RFC 9881 seed-only form. OpenSSL's `genpkey` writes the "both" form (seed and expanded key) by default, which Go's `crypto/x509` refuses; convert it first:
+
+```sh
+openssl pkey -in key.pem -provparam ml-dsa.output_formats=seed-only -out key-seed.pem
+```
+
+When a PEM can't be parsed, the error wraps `ErrInvalidPrivateKey` (or `ErrInvalidPublicKey`) and the underlying `crypto/x509` error, so `errors.Is` still matches and the message says why.
+
 ## FIPS 140-3 & Cross-Language Test Vectors
 
 - **FIPS 140-3 (`GODEBUG=fips140=only`)**: `AlgMLDSA44`, `AlgMLDSA65`, `AlgMLDSA87`, `AlgEd25519`, and `AlgXWingMLDSA44` (`xkv2`) run under Go's strict `fips140=only` mode without failing (this describes Go runtime compatibility, not a NIST FIPS 140-3 validation claim for `xkv2` or X-Wing). Classical `xkv1` (`AlgX25519`, including `CreateCurveKeys()`) fails cleanly at key creation in `fips140=only` mode, and caller-supplied entropy readers are rejected with `ErrCustomEntropyFIPS`. *(Note: Go's certified module `GOFIPS140=certified` (`v1.0.0`) does not yet include `crypto/mldsa`, so ML-DSA / X-Wing constructors fail under that module while default Ed25519 signing constructors continue to work.)*
@@ -182,6 +189,7 @@ PEM/PKIX helpers support `AlgEd25519`, `AlgMLDSA44`, `AlgMLDSA65`, `AlgMLDSA87`,
 
 - **Go `1.27.0+`** is required.
 - **Classical defaults preserved**: `CreateUser`, `CreateAccount`, `CreateServer`, `CreateCluster`, `CreateOperator`, and `CreatePair` keep defaulting to `AlgEd25519`, and `CreateCurveKeys` / `CreatePair(PrefixByteCurve)` keep defaulting to `AlgX25519`. Existing `Encode`, `Decode`, `EncodeSeed`, `DecodeSeed`, and `FromRawSeed` signatures are preserved for classical keys (`Decode` / `DecodeSeed` return `ErrInvalidAlgorithm` on PQ keys).
+- **Bounded decoding**: decoding now refuses strings longer than 4,156 characters (the length of an ML-DSA-87 public key, the longest valid key). This applies to `Decode`, `DecodeWithAlg`, `IsValidEncoding`, `Algorithm`, `Prefix`, and `Inspect`; `v0.4.x` had no limit. `Encode` and `EncodeWithAlg` do not enforce it, so they can write a string that `Decode` refuses.
 - **Temporary `*WithAlg` APIs**: Algorithm-aware constructors and codecs (`CreatePairWithAlg`, `CreatePairWithAlgAndRand`, `EncodeWithAlg`, `DecodeWithAlg`, `EncodeSeedWithAlg`, `DecodeSeedWithAlg`, `FromRawSeedWithAlg`) are temporary for `v0.5.x` backward compatibility and will most likely change (consolidating into the primary functions) in `v1.0.0`.
 - **No cross-version XKey interoperability**: `xkv2` (`AlgXWingMLDSA44`) and `xkv1` (`AlgX25519`) keys cannot seal to or open from each other. Services that need to communicate with existing `xkv1` peers must retain or explicitly create an `AlgX25519` curve key alongside `AlgXWingMLDSA44`.
 - **`SealWithRand` on `xkv2`**: Custom `io.Reader` sources are rejected for `AlgXWingMLDSA44` (`ErrCustomEntropyUnsupported`, or `ErrCustomEntropyFIPS` in strict FIPS mode).
