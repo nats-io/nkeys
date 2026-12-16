@@ -353,3 +353,61 @@ func Test_FindBlockSize(t *testing.T) {
 		t.Fatalf("DecorateBlock(too large) = %v, want %v", err, ErrBlockTooLarge)
 	}
 }
+
+// seeds of every role and algorithm, classic and post-quantum, are found
+// as they were written, and only operator, account and user seeds are
+// accepted by ParseDecoratedNKey
+func Test_FindBlockAllAlgorithms(t *testing.T) {
+	blocks := map[PrefixByte]Block{
+		PrefixByteOperator: BlockOperatorSeed,
+		PrefixByteAccount:  BlockAccountSeed,
+		PrefixByteUser:     BlockUserSeed,
+		PrefixByteServer:   BlockServerSeed,
+		PrefixByteCluster:  BlockClusterSeed,
+		PrefixByteCurve:    BlockCurveSeed,
+	}
+	lens := map[int]bool{}
+	for role, b := range blocks {
+		for _, alg := range []Alg{AlgEd25519, AlgX25519, AlgMLDSA44, AlgMLDSA65, AlgMLDSA87, AlgXWingMLDSA44} {
+			kp, err := CreatePairWithAlg(role, alg)
+			if err != nil {
+				continue // not a pairing nkeys makes
+			}
+			seed, _ := kp.Seed()
+			lens[len(seed)] = true
+			d, err := DecorateBlock(b, seed)
+			if err != nil {
+				t.Fatalf("%v %v: DecorateBlock: %v", role, alg, err)
+			}
+			for _, in := range [][]byte{d, seed} {
+				if v, err := FindBlock(in, b); err != nil || !bytes.Equal(v, seed) {
+					t.Fatalf("%v %v: FindBlock(%q) = %q, %v", role, alg, in, v, err)
+				}
+			}
+			_, err = ParseDecoratedNKey(d)
+			if ok := role == PrefixByteOperator || role == PrefixByteAccount || role == PrefixByteUser; ok != (err == nil) {
+				t.Fatalf("%v %v: ParseDecoratedNKey = %v", role, alg, err)
+			}
+		}
+	}
+	if !lens[58] || !lens[maxEncodedSeedLen] {
+		t.Fatalf("seed lengths covered %v, want 58 and %d", lens, maxEncodedSeedLen)
+	}
+}
+
+// a seed is base32: upper case letters and 2 to 7
+func Test_FindBlockSeedAlphabet(t *testing.T) {
+	for _, c := range []string{"a", "0", "1", "8", "9", "_", "-", "=", "."} {
+		bad := credsSeed[:10] + c + credsSeed[11:]
+		if v, err := FindBlock([]byte(bad), BlockSeed); !errors.Is(err, ErrNoBlockFound) {
+			t.Fatalf("bare seed with %q: FindBlock = %q, %v", c, v, err)
+		}
+		in := "-----BEGIN USER NKEY SEED-----\n" + bad + "\n------END USER NKEY SEED------\n"
+		if v, err := FindBlock([]byte(in), BlockSeed); !errors.Is(err, ErrInvalidBlock) {
+			t.Fatalf("seed block with %q: FindBlock = %q, %v", c, v, err)
+		}
+		if _, err := DecorateBlock(BlockUserSeed, []byte(bad)); !errors.Is(err, ErrInvalidBlock) {
+			t.Fatalf("DecorateBlock with %q: %v", c, err)
+		}
+	}
+}
