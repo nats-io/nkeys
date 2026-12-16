@@ -13,7 +13,12 @@ import (
 // its words, so BlockSeed matches any seed block and BlockUserSeed only user
 // seed blocks. A label that ends in JWT holds a JWT and one that ends in
 // NKEY SEED holds a seed; for those, the value must have that shape. Any
-// other string can be used as a Block; its value isn't checked.
+// other string can be used as a Block; its value must be a single token of
+// letters, digits and the characters _ - . and =.
+//
+// Shapes are checked without decoding: a seed's role is checked against the
+// label, but a JWT's claim type isn't, so BlockUserJWT finds an account JWT
+// in undecorated input. Decoding the value checks it.
 type Block string
 
 const (
@@ -251,7 +256,8 @@ func ParseDecoratedNKey(contents []byte) (KeyPair, error) {
 // and creates a key pair from it. Creds hold user seeds, so any other kind of
 // seed returns ErrInvalidUserSeed.
 //
-// Deprecated: use FindBlock with BlockUserSeed and FromSeed.
+// Deprecated: use FindBlock with BlockSeed and FromSeed, and check the
+// key is a user key.
 func ParseDecoratedUserNKey(contents []byte) (KeyPair, error) {
 	nk, err := ParseDecoratedNKey(contents)
 	if err != nil {
