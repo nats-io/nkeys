@@ -52,7 +52,7 @@ func TestRejectSmallOrderPublicKeys(t *testing.T) {
 
 	for encoding, point := range points {
 		for _, validator := range validators {
-			encoded, err := Encode(validator.prefix, point[:])
+			encoded, err := Encode(validator.prefix, AlgEd25519, point[:])
 			if err != nil {
 				t.Fatal(err)
 			}

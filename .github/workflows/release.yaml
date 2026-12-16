@@ -38,6 +38,9 @@ jobs:
         with:
           go-version-file: "go.mod"
 
+      - name: Check Version matches tag
+        run: go test -v -run '^TestVersionMatchesTag$' .
+
       - name: Run GoReleaser
         id: goreleaser
         uses: goreleaser/goreleaser-action@v6

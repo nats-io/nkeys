@@ -69,7 +69,7 @@ func TestFIPSModeEnabled(t *testing.T) {
 	}
 	if strings.HasPrefix(fips140.Version(), "v1.0.") {
 		// Pin expected unavailability in frozen FIPS 140-3 module v1.0.x.
-		if kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44); err == nil || kp != nil {
+		if kp, err := nkeys.CreatePair(nkeys.PrefixByteUser, nkeys.AlgMLDSA44); err == nil || kp != nil {
 			t.Fatalf("expected (nil, err) for ML-DSA-44 in module %s, got (%v, %v)", fips140.Version(), kp, err)
 		}
 	}
@@ -84,11 +84,11 @@ func TestKnownAnswer(t *testing.T) {
 
 	for _, prefix := range signingPrefixes {
 		t.Run(prefix.String(), func(t *testing.T) {
-			kp, err := nkeys.FromRawSeed(prefix, seed)
+			kp, err := nkeys.FromRawSeed(prefix, nkeys.AlgEd25519, seed)
 			if err != nil {
 				t.Fatal(err)
 			}
-			want, err := nkeys.Encode(prefix, public)
+			want, err := nkeys.Encode(prefix, nkeys.AlgEd25519, public)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -123,7 +123,7 @@ func TestKeyPairLifecycle(t *testing.T) {
 		t.Run(alg.String(), func(t *testing.T) {
 			for _, prefix := range signingPrefixes {
 				t.Run(prefix.String(), func(t *testing.T) {
-					created, err := nkeys.CreatePairWithAlg(prefix, alg)
+					created, err := nkeys.CreatePair(prefix, alg)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -205,7 +205,7 @@ func TestKeyPairLifecycle(t *testing.T) {
 	}
 }
 
-// TestCreatePairWithApprovedRandom checks the readers that CreatePairWithAlgAndRand
+// TestCreatePairWithApprovedRandom checks the readers that CreatePairWithRand
 // accepts in FIPS-only mode: nil and crypto/rand.Reader itself.
 func TestCreatePairWithApprovedRandom(t *testing.T) {
 	readers := []struct {
@@ -225,7 +225,7 @@ func TestCreatePairWithApprovedRandom(t *testing.T) {
 				t.Run(prefix.String(), func(t *testing.T) {
 					for _, r := range readers {
 						t.Run(r.name, func(t *testing.T) {
-							kp, err := nkeys.CreatePairWithAlgAndRand(prefix, alg, r.rr)
+							kp, err := nkeys.CreatePairWithRand(prefix, alg, r.rr)
 							if err != nil {
 								t.Fatal(err)
 							}
@@ -252,7 +252,7 @@ func TestPEMInteropFIPS(t *testing.T) {
 	}
 	for _, alg := range algs {
 		t.Run(alg.String(), func(t *testing.T) {
-			kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteAccount, alg)
+			kp, err := nkeys.CreatePair(nkeys.PrefixByteAccount, alg)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -284,32 +284,32 @@ func TestPEMInteropFIPS(t *testing.T) {
 }
 
 func TestXKeysFIPSMode(t *testing.T) {
-	// Standalone X25519 (including default CreateCurveKeys) must fail cleanly with a genuinely nil KeyPair in fips140=only mode.
-	if kp, err := nkeys.CreateCurveKeys(); err == nil || kp != nil {
-		t.Fatalf("expected (nil, err) for default CreateCurveKeys (X25519) in fips140=only, got (%v, %v)", kp, err)
+	// Standalone X25519 must fail cleanly with a genuinely nil KeyPair in fips140=only mode.
+	if kp, err := nkeys.CreateCurveKeys(nkeys.AlgX25519); err == nil || kp != nil {
+		t.Fatalf("expected (nil, err) for CreateCurveKeys(AlgX25519) in fips140=only, got (%v, %v)", kp, err)
 	}
-	if kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteCurve, nkeys.AlgX25519); err == nil || kp != nil {
+	if kp, err := nkeys.CreatePair(nkeys.PrefixByteCurve, nkeys.AlgX25519); err == nil || kp != nil {
 		t.Fatalf("expected (nil, err) for AlgX25519 keygen in fips140=only, got (%v, %v)", kp, err)
 	}
-	if kp, err := nkeys.FromRawSeed(nkeys.PrefixByteCurve, make([]byte, 32)); err == nil || kp != nil {
+	if kp, err := nkeys.FromRawSeed(nkeys.PrefixByteCurve, nkeys.AlgX25519, make([]byte, 32)); err == nil || kp != nil {
 		t.Fatalf("expected (nil, err) for AlgX25519 FromRawSeed in fips140=only, got (%v, %v)", kp, err)
 	}
 
 	// PQ XKeys (AlgXWingMLDSA44) require ML-DSA in the active FIPS module.
 	if !mldsaAvailableInModule(t) {
-		if kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44); err == nil || kp != nil {
+		if kp, err := nkeys.CreatePair(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44); err == nil || kp != nil {
 			t.Fatalf("expected (nil, err) for AlgXWingMLDSA44 when ML-DSA unavailable, got (%v, %v)", kp, err)
 		}
 		return
 	}
 
-	sender, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44)
+	sender, err := nkeys.CreatePair(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44)
 	if err != nil {
-		t.Fatalf("CreatePairWithAlg(XWing) in fips140=only: %v", err)
+		t.Fatalf("CreatePair(XWing) in fips140=only: %v", err)
 	}
-	recip, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44)
+	recip, err := nkeys.CreatePair(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44)
 	if err != nil {
-		t.Fatalf("CreatePairWithAlg(XWing) recipient in fips140=only: %v", err)
+		t.Fatalf("CreatePair(XWing) recipient in fips140=only: %v", err)
 	}
 	senderPub, err := sender.PublicKey()
 	if err != nil {
@@ -331,8 +331,8 @@ func TestXKeysFIPSMode(t *testing.T) {
 	if _, err := sender.SealWithRand(msg, recipPub, bytes.NewReader(make([]byte, 32))); !errors.Is(err, nkeys.ErrCustomEntropyFIPS) {
 		t.Fatalf("SealWithRand(custom) in fips140=only: err = %v, want %v", err, nkeys.ErrCustomEntropyFIPS)
 	}
-	if kp, err := nkeys.CreatePairWithAlgAndRand(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44, bytes.NewReader(make([]byte, 32))); !errors.Is(err, nkeys.ErrCustomEntropyFIPS) || kp != nil {
-		t.Fatalf("CreatePairWithAlgAndRand(XWing, custom) in fips140=only: got (%v, %v), want (nil, %v)", kp, err, nkeys.ErrCustomEntropyFIPS)
+	if kp, err := nkeys.CreatePairWithRand(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44, bytes.NewReader(make([]byte, 32))); !errors.Is(err, nkeys.ErrCustomEntropyFIPS) || kp != nil {
+		t.Fatalf("CreatePairWithRand(XWing, custom) in fips140=only: got (%v, %v), want (nil, %v)", kp, err, nkeys.ErrCustomEntropyFIPS)
 	}
 
 	// Replacing global crypto/rand.Reader must not hijack strict-FIPS key generation.
@@ -340,24 +340,24 @@ func TestXKeysFIPSMode(t *testing.T) {
 	rand.Reader = zeroReader{}
 	defer func() { rand.Reader = origReader }()
 
-	zeroCurve, err := nkeys.FromRawSeedWithAlg(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44, make([]byte, 32))
+	zeroCurve, err := nkeys.FromRawSeed(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44, make([]byte, 32))
 	if err != nil {
 		t.Fatal(err)
 	}
 	zeroCurvePub, _ := zeroCurve.PublicKey()
 
-	k1, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44)
+	k1, err := nkeys.CreatePair(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44)
 	if err != nil {
-		t.Fatalf("CreatePairWithAlg(XWing) with replaced rand.Reader: %v", err)
+		t.Fatalf("CreatePair(XWing) with replaced rand.Reader: %v", err)
 	}
-	k2, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44)
+	k2, err := nkeys.CreatePair(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44)
 	if err != nil {
-		t.Fatalf("CreatePairWithAlg(XWing) #2 with replaced rand.Reader: %v", err)
+		t.Fatalf("CreatePair(XWing) #2 with replaced rand.Reader: %v", err)
 	}
 	p1, _ := k1.PublicKey()
 	p2, _ := k2.PublicKey()
 	if p1 == zeroCurvePub || p2 == zeroCurvePub || p1 == p2 {
-		t.Fatal("CreatePairWithAlg(XWing) in fips140=only trusted replaced global crypto/rand.Reader")
+		t.Fatal("CreatePair(XWing) in fips140=only trusted replaced global crypto/rand.Reader")
 	}
 }
 
