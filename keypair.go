@@ -61,37 +61,16 @@ func newKP(prefix PrefixByte, alg Alg, rawSeed, encodedSeed []byte) (*kp, error)
 	}, nil
 }
 
-// CreatePair will create a KeyPair based on crypto/rand entropy and a role prefix.
-// Signing prefixes default to Ed25519; PrefixByteCurve defaults to AlgX25519.
-func CreatePair(prefix PrefixByte) (KeyPair, error) {
-	return CreatePairWithRand(prefix, nil)
+// CreatePair will create a KeyPair for the given role prefix and algorithm.
+func CreatePair(prefix PrefixByte, alg Alg) (KeyPair, error) {
+	return CreatePairWithRand(prefix, alg, nil)
 }
 
-// CreatePairWithRand will create a KeyPair based on the rand reader and a role prefix. rr can be nil.
-// Signing prefixes default to Ed25519; PrefixByteCurve defaults to AlgX25519.
-func CreatePairWithRand(prefix PrefixByte, rr io.Reader) (KeyPair, error) {
-	if prefix == PrefixByteCurve {
-		return CreateCurveKeysWithRand(rr)
-	}
-	return CreatePairWithAlgAndRand(prefix, AlgEd25519, rr)
-}
-
-// CreatePairWithAlg will create a KeyPair for the given role prefix and algorithm.
-//
-// NOTE: The *WithAlg functions are temporary for v0.5.x backward compatibility and will most
-// likely change (consolidating into the primary functions) in v1.0.0.
-func CreatePairWithAlg(prefix PrefixByte, alg Alg) (KeyPair, error) {
-	return CreatePairWithAlgAndRand(prefix, alg, nil)
-}
-
-// CreatePairWithAlgAndRand will create a KeyPair for the given role prefix, algorithm, and rand reader.
+// CreatePairWithRand will create a KeyPair for the given role prefix, algorithm, and rand reader.
 // rr can be nil (defaults to crypto/rand.Reader).
 // Under strict FIPS 140-3 enforcement (GODEBUG=fips140=only), caller-supplied entropy readers
 // other than nil or crypto/rand.Reader are rejected.
-//
-// NOTE: The *WithAlg functions are temporary for v0.5.x backward compatibility and will most
-// likely change (consolidating into the primary functions) in v1.0.0.
-func CreatePairWithAlgAndRand(prefix PrefixByte, alg Alg, rr io.Reader) (KeyPair, error) {
+func CreatePairWithRand(prefix PrefixByte, alg Alg, rr io.Reader) (KeyPair, error) {
 	if err := checkValidPublicPrefixByte(prefix); err != nil {
 		return nil, err
 	}
@@ -102,7 +81,7 @@ func CreatePairWithAlgAndRand(prefix PrefixByte, alg Alg, rr io.Reader) (KeyPair
 		return nil, ErrCustomEntropyFIPS
 	}
 	if prefix == PrefixByteCurve {
-		return createCurvePairWithAlgAndRand(alg, rr)
+		return createCurvePairWithRand(alg, rr)
 	}
 
 	if alg == AlgEd25519 {
@@ -117,7 +96,7 @@ func CreatePairWithAlgAndRand(prefix PrefixByte, alg Alg, rr io.Reader) (KeyPair
 			return nil, err
 		}
 		raw := priv.Seed()
-		seed, err := EncodeSeedWithAlg(prefix, AlgEd25519, raw)
+		seed, err := EncodeSeed(prefix, AlgEd25519, raw)
 		clear(raw)
 		if err != nil {
 			clear(priv)
@@ -155,7 +134,7 @@ func CreatePairWithAlgAndRand(prefix PrefixByte, alg Alg, rr io.Reader) (KeyPair
 	}
 
 	rawBytes := sk.Bytes()
-	seed, err := EncodeSeedWithAlg(prefix, alg, rawBytes)
+	seed, err := EncodeSeed(prefix, alg, rawBytes)
 	clear(rawBytes)
 	if err != nil {
 		return nil, err
@@ -170,7 +149,7 @@ func CreatePairWithAlgAndRand(prefix PrefixByte, alg Alg, rr io.Reader) (KeyPair
 
 // rawSeed will return the role prefix, algorithm, and raw 32-byte seed.
 func (pair *kp) rawSeed() (PrefixByte, Alg, []byte, error) {
-	return DecodeSeedWithAlg(pair.seed)
+	return DecodeSeed(pair.seed)
 }
 
 func (pair *kp) ensureLoaded() error {
@@ -215,13 +194,13 @@ func (pair *kp) PublicKey() (string, error) {
 	}
 	if pair.alg == AlgEd25519 {
 		pub := pair.edSK.Public().(ed25519.PublicKey)
-		pk, err := EncodeWithAlg(pair.prefix, AlgEd25519, pub)
+		pk, err := Encode(pair.prefix, AlgEd25519, pub)
 		if err != nil {
 			return "", err
 		}
 		return string(pk), nil
 	}
-	pk, err := EncodeWithAlg(pair.prefix, pair.alg, pair.mldsaSK.PublicKey().Bytes())
+	pk, err := Encode(pair.prefix, pair.alg, pair.mldsaSK.PublicKey().Bytes())
 	if err != nil {
 		return "", err
 	}
@@ -236,7 +215,7 @@ func (pair *kp) ID() (string, error) {
 	}
 	if pair.alg == AlgEd25519 {
 		pub := pair.edSK.Public().(ed25519.PublicKey)
-		pk, err := EncodeWithAlg(pair.prefix, AlgEd25519, pub)
+		pk, err := Encode(pair.prefix, AlgEd25519, pub)
 		if err != nil {
 			return "", err
 		}
@@ -253,11 +232,11 @@ func (pair *kp) PrivateKey() ([]byte, error) {
 		return nil, err
 	}
 	if pair.alg == AlgEd25519 {
-		return EncodeWithAlg(PrefixBytePrivate, AlgEd25519, pair.edSK)
+		return Encode(PrefixBytePrivate, AlgEd25519, pair.edSK)
 	}
 	raw := pair.mldsaSK.Bytes()
 	defer clear(raw)
-	return EncodeWithAlg(PrefixBytePrivate, pair.alg, raw)
+	return Encode(PrefixBytePrivate, pair.alg, raw)
 }
 
 // Sign will sign the input with KeyPair's private key.

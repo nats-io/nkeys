@@ -14,12 +14,13 @@ NKeys provides identity, authentication, authorization, and authenticated encryp
 
 Originally designed around [Ed25519](https://ed25519.cr.yp.to/) for digital signatures and X25519 (`xkv1` NaCl box) for authenticated curve encryption, NKeys uses a random challenge-response mechanism so NATS servers never store or have access to private keys.
 
-Starting in `v0.5.0`, NKeys extends this design with NIST FIPS 204 **ML-DSA** (`ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`) for post-quantum digital signatures and **X-Wing + ML-DSA-44** (`xkv2`) for post-quantum authenticated encryption, while maintaining full interoperability with classical Ed25519 and X25519 keys:
+Starting in `v0.5.0`, NKeys extends this design with NIST FIPS 204 **ML-DSA** (`ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`) for post-quantum digital signatures and **X-Wing + ML-DSA-44** (`xkv2`) for post-quantum authenticated encryption, while maintaining full interoperability with classical Ed25519 and X25519 keys. In `v1.0.0`, the API is finalized with an explicit `Alg` parameter on every constructor and raw wire codec:
 
-- **Classical by default (`v0.5.0`)**: `CreateUser`, `CreateAccount`, `CreateServer`, `CreateCluster`, `CreateOperator`, and `CreatePair` remain on `AlgEd25519`; `CreateCurveKeys` and `CreatePair(PrefixByteCurve)` remain on `AlgX25519` for drop-in `v0.4.x` compatibility.
-- **Post-quantum opt-in & transparent decoding**: `AlgMLDSA44`, `AlgMLDSA65`, `AlgMLDSA87`, and `AlgXWingMLDSA44` are created via `CreatePairWithAlg` / `FromRawSeedWithAlg` (temporary `*WithAlg` APIs for `v0.5.x` that will most likely change in `v1.0.0`), and are automatically detected by `FromSeed`, `FromCurveSeed`, `FromPublicKey`, and `Inspect`.
+- **Explicit algorithm selection (`v1.0.0`)**: Every key constructor (`CreateUser`, `CreateAccount`, `CreateServer`, `CreateCluster`, `CreateOperator`, `CreateCurveKeys`, `CreatePair`, `CreatePairWithRand`, `FromRawSeed`) and raw wire codec (`Encode`, `EncodeSeed`) takes an explicit `Alg` (`AlgMLDSA44`, `AlgMLDSA65`, `AlgMLDSA87`, `AlgEd25519`, `AlgXWingMLDSA44`, or `AlgX25519`). `AlgUnknown` is the zero value (`0`) so uninitialized algorithm fields fail loudly with `ErrInvalidAlgorithm`.
+- **Transparent decoding**: `FromSeed`, `FromCurveSeed`, `FromPublicKey`, `Decode`, `DecodeSeed`, `Inspect`, and `Algorithm` automatically detect both post-quantum and classical algorithms from the wire header.
 - **Compact 32-byte seeds**: Regardless of algorithm, only a 32-byte seed needs to be stored and kept safe—both the public and private keys are deterministically derived from it.
 - **Go requirement**: Requires Go `1.27.0` or later (uses Go standard library `crypto/mldsa`, `crypto/hpke`, `crypto/hkdf`, `crypto/x509`, and `crypto/fips140`).
+- **Upgrading from `<= v0.5.0`**: See [`AGENTS.md`](./AGENTS.md) for deterministic `gofmt -r` rewrite rules and a complete migration guide for developers and coding agents.
 
 ## Key Format & Algorithms
 
@@ -40,12 +41,12 @@ Classical Ed25519 and X25519 keys keep their original 1-byte key header and 2-by
 
 | Algorithm | `Alg` Constant | Seed Prefix & Len | Public Key Prefix & Len | Canonical `ID()` Prefix & Len | Private Key Prefix & Len | Sig / Overhead |
 | --- | --- | --- | --- | --- | --- | --- |
-| **Ed25519** *(default signing)* | `AlgEd25519` | `S<Role>…` (58) | `<Role>…` (56) | `<Role>…` (56, `== PublicKey`) | `P…` (108) | 64 B sig |
 | **ML-DSA-44** | `AlgMLDSA44` | `S<Role>PQ2…` (61) | `<Role>PQ2…` (2,108) | `<Role>PQ2…` (60, SHA-256) | `PPQ2…` (60) | 2,420 B sig |
 | **ML-DSA-65** | `AlgMLDSA65` | `S<Role>PQ3…` (61) | `<Role>PQ3…` (3,132) | `<Role>PQ3…` (85, SHA-384) | `PPQ3…` (60) | 3,309 B sig |
 | **ML-DSA-87** | `AlgMLDSA87` | `S<Role>PQ5…` (61) | `<Role>PQ5…` (4,156) | `<Role>PQ5…` (111, SHA-512) | `PPQ5…` (60) | 4,627 B sig |
-| **X25519** *(default curve)* | `AlgX25519` | `SX…` (58) | `X…` (56) | `X…` (56, `== PublicKey`) | `P…` (56) | 44 B (`xkv1`) |
+| **Ed25519** | `AlgEd25519` | `S<Role>…` (58) | `<Role>…` (56) | `<Role>…` (56, `== PublicKey`) | `P…` (108) | 64 B sig |
 | **X-Wing + ML-DSA-44** | `AlgXWingMLDSA44` | `SXPQW…` (61) | `XPQW…` (4,053) | `XPQW…` (60, SHA-256) | `PPQW…` (60) | 3,560 B (`xkv2`) |
+| **X25519** | `AlgX25519` | `SX…` (58) | `X…` (56) | `X…` (56, `== PublicKey`) | `P…` (56) | 44 B (`xkv1`) |
 
 ## Public Keys vs. Canonical IDs
 
@@ -57,7 +58,7 @@ Post-quantum public keys are several kilobytes long, which is too large for comp
   - `FromPublicKey` and `IDFromPublicKey` return `ErrKeyIDNotPublicKey` if given a PQ hash ID.
   - `IsValidID` and role-specific validators (`IsValidUserID`, `IsValidAccountID`, `IsValidServerID`, `IsValidClusterID`, `IsValidOperatorID`, `IsValidCurveID`) accept classical public keys and PQ hash IDs, and reject full PQ public keys.
   - `MatchPublicKeyToID(pub, id)` verifies that a full public key corresponds to a given canonical ID.
-  - `Algorithm(src)` inspects any encoded seed, private key, public key, or ID and returns its `Alg` (with `Alg.IsPostQuantum()` to distinguish post-quantum from classical algorithms).
+  - `Algorithm(src)` inspects any encoded seed, private key, public key, or ID and returns its `Alg` (with `Alg.IsPostQuantum()` to distinguish post-quantum from classical algorithms), and `ParseAlg(name)` parses canonical `Alg.String()` names back into an `Alg`.
   - `SignatureAlgorithms()` lists the algorithms nkeys can sign and verify with (Ed25519, ML-DSA-44/65/87), and `Alg.CanVerify()` reports whether an `Alg` is one of them. Curve algorithms are excluded.
   - `Inspect(src)` classifies any encoded seed, public key, canonical ID, or private key in a single decode, returning its `Kind`, `Role`, and `Alg` (plus `Info.IsID()` and `Info.IsPostQuantum()`).
 
@@ -76,11 +77,11 @@ Located under the [`nk`](./nk) directory. See [`nk/README.md`](./nk/README.md) f
 ## Basic API Usage
 
 ```go
-// Create a new classical Ed25519 User KeyPair (default in v0.5.x).
-edUser, err := nkeys.CreateUser()
-
 // Create a post-quantum ML-DSA-44 User KeyPair.
-user, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+user, err := nkeys.CreateUser(nkeys.AlgMLDSA44)
+
+// Or create a classical Ed25519 User KeyPair.
+edUser, err := nkeys.CreateUser(nkeys.AlgEd25519)
 
 // Sign and verify data.
 data := []byte("Hello World")
@@ -106,12 +107,12 @@ user, err = nkeys.FromSeed(seed)
 pubUser, err := nkeys.FromPublicKey(publicKey)
 
 // Opt into higher post-quantum security tiers (e.g. ML-DSA-65 or ML-DSA-87).
-pq87Op, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteOperator, nkeys.AlgMLDSA87)
+pq87Op, err := nkeys.CreateOperator(nkeys.AlgMLDSA87)
 
 // Create a KeyPair from your own 32-byte raw seed.
 var rawSeed [32]byte
 _, err = io.ReadFull(rand.Reader, rawSeed[:])
-user2, err := nkeys.FromRawSeedWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44, rawSeed[:])
+user2, err := nkeys.FromRawSeed(nkeys.PrefixByteUser, nkeys.AlgMLDSA44, rawSeed[:])
 
 // Domain-separated ML-DSA signing (FIPS 204 context strings, 0..255 bytes).
 // Prevents signing-oracle and cross-protocol signature reuse; Ed25519 returns
@@ -136,8 +137,8 @@ Curve keys provide asymmetric authenticated encryption via `Seal` and `Open`:
 
 ```go
 // Create post-quantum X-Wing + ML-DSA-44 (xkv2) sender and recipient curve keys.
-sender, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44)
-recipient, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44)
+sender, err := nkeys.CreateCurveKeys(nkeys.AlgXWingMLDSA44)
+recipient, err := nkeys.CreateCurveKeys(nkeys.AlgXWingMLDSA44)
 
 senderPub, err := sender.PublicKey()
 recipientPub, err := recipient.PublicKey()
@@ -148,8 +149,8 @@ sealed, err := sender.Seal([]byte("secret payload"), recipientPub)
 // Decrypt and verify the sender's identity.
 plaintext, err := recipient.Open(sealed, senderPub)
 
-// Classical X25519 (xkv1) remains the default for CreateCurveKeys() in v0.5.x.
-legacy, err := nkeys.CreateCurveKeys()
+// Classical X25519 (xkv1) curve key when interoperating with legacy xkv1 peers.
+legacy, err := nkeys.CreateCurveKeys(nkeys.AlgX25519)
 ```
 
 ### `xkv2` Design Summary (`AlgXWingMLDSA44`)
@@ -182,20 +183,25 @@ When a PEM can't be parsed, the error wraps `ErrInvalidPrivateKey` (or `ErrInval
 
 ## FIPS 140-3 & Cross-Language Test Vectors
 
-- **FIPS 140-3 (`GODEBUG=fips140=only`)**: `AlgMLDSA44`, `AlgMLDSA65`, `AlgMLDSA87`, `AlgEd25519`, and `AlgXWingMLDSA44` (`xkv2`) run under Go's strict `fips140=only` mode without failing (this describes Go runtime compatibility, not a NIST FIPS 140-3 validation claim for `xkv2` or X-Wing). Classical `xkv1` (`AlgX25519`, including `CreateCurveKeys()`) fails cleanly at key creation in `fips140=only` mode, and caller-supplied entropy readers are rejected with `ErrCustomEntropyFIPS`. *(Note: Go's certified module `GOFIPS140=certified` (`v1.0.0`) does not yet include `crypto/mldsa`, so ML-DSA / X-Wing constructors fail under that module while default Ed25519 signing constructors continue to work.)*
+- **FIPS 140-3 (`GODEBUG=fips140=only`)**: `AlgMLDSA44`, `AlgMLDSA65`, `AlgMLDSA87`, `AlgEd25519`, and `AlgXWingMLDSA44` (`xkv2`) run under Go's strict `fips140=only` mode without failing (this describes Go runtime compatibility, not a NIST FIPS 140-3 validation claim for `xkv2` or X-Wing). Classical `xkv1` (`AlgX25519`) fails cleanly at key creation in `fips140=only` mode, and caller-supplied entropy readers are rejected with `ErrCustomEntropyFIPS`. *(Note: Go's certified module `GOFIPS140=certified` (`v1.0.0`) does not yet include `crypto/mldsa`, so ML-DSA / X-Wing constructors fail under that module while `AlgEd25519` signing constructors continue to work.)*
 - **Cross-Language Test Vectors**: Deterministic test vectors covering all algorithms, PEM encodings, canonical hash IDs, fixed two-party `xkv2`/`xkv1` decryption vectors, and invalid-input cases are published in [`testvectors/nkeys_pq_vectors.json`](./testvectors/nkeys_pq_vectors.json).
 
-## Upgrading from `v0.4.x` (`v0.5.0` Notes)
+## Upgrading from `<= v0.5.x` to `v1.0.0`
 
+See **[`AGENTS.md`](./AGENTS.md)** for deterministic `gofmt -r` rewrite scripts and a step-by-step migration guide usable by both developers and AI coding agents.
+
+Summary of `v1.0.0` changes:
 - **Go `1.27.0+`** is required.
-- **Classical defaults preserved**: `CreateUser`, `CreateAccount`, `CreateServer`, `CreateCluster`, `CreateOperator`, and `CreatePair` keep defaulting to `AlgEd25519`, and `CreateCurveKeys` / `CreatePair(PrefixByteCurve)` keep defaulting to `AlgX25519`. Existing `Encode`, `Decode`, `EncodeSeed`, `DecodeSeed`, and `FromRawSeed` signatures are preserved for classical keys (`Decode` / `DecodeSeed` return `ErrInvalidAlgorithm` on PQ keys).
-- **Bounded decoding**: decoding now refuses strings longer than 4,156 characters (the length of an ML-DSA-87 public key, the longest valid key). This applies to `Decode`, `DecodeWithAlg`, `IsValidEncoding`, `Algorithm`, `Prefix`, and `Inspect`; `v0.4.x` had no limit. `Encode` and `EncodeWithAlg` do not enforce it, so they can write a string that `Decode` refuses.
-- **Temporary `*WithAlg` APIs**: Algorithm-aware constructors and codecs (`CreatePairWithAlg`, `CreatePairWithAlgAndRand`, `EncodeWithAlg`, `DecodeWithAlg`, `EncodeSeedWithAlg`, `DecodeSeedWithAlg`, `FromRawSeedWithAlg`) are temporary for `v0.5.x` backward compatibility and will most likely change (consolidating into the primary functions) in `v1.0.0`.
+- **Explicit `Alg` parameter on all constructors and raw codecs**: `CreateUser`, `CreateAccount`, `CreateServer`, `CreateCluster`, `CreateOperator`, `CreateCurveKeys`, `CreateCurveKeysWithRand`, `CreatePair`, `CreatePairWithRand`, `FromRawSeed`, `Encode`, and `EncodeSeed` all take an explicit `Alg`. All temporary `v0.5.x` `*WithAlg` functions are removed.
+- **`Decode` and `DecodeSeed` return `Alg`**: `Decode(prefix, src) (Alg, []byte, error)` and `DecodeSeed(src) (PrefixByte, Alg, []byte, error)` decode both classical and post-quantum keys directly.
+- **Bounded decoding**: decoding refuses strings longer than 4,156 characters (the length of an ML-DSA-87 public key, the longest valid key). This applies to `Decode`, `IsValidEncoding`, `Algorithm`, `Prefix`, and `Inspect`; `v0.4.x` had no limit. `Encode` does not enforce it, so it can write a string that `Decode` refuses.
+- **`AlgUnknown` is the zero value (`0`)**: An uninitialized `Alg` fails loudly with `ErrInvalidAlgorithm` instead of silently selecting Ed25519.
+- **`nk` CLI defaults**: `nk -gen <role>` defaults to `ml-dsa-44` (`xwing-ml-dsa-44` for `curve`); pass `-alg ed25519` or `-alg x25519` for classical keys.
 - **No cross-version XKey interoperability**: `xkv2` (`AlgXWingMLDSA44`) and `xkv1` (`AlgX25519`) keys cannot seal to or open from each other. Services that need to communicate with existing `xkv1` peers must retain or explicitly create an `AlgX25519` curve key alongside `AlgXWingMLDSA44`.
 - **`SealWithRand` on `xkv2`**: Custom `io.Reader` sources are rejected for `AlgXWingMLDSA44` (`ErrCustomEntropyUnsupported`, or `ErrCustomEntropyFIPS` in strict FIPS mode).
-- **`KeyPair` interface**: Added `ID() (string, error)`, `Algorithm() Alg`, `SignWithContext(input []byte, context string) ([]byte, error)`, and `VerifyWithContext(input []byte, sig []byte, context string) error`.
-- **Strict canonical Base32 decoding**: Wire and validation APIs (`Decode`, `DecodeWithAlg`, `DecodeSeed`, `DecodeSeedWithAlg`, `IsValidEncoding`, `IsValidPublic*Key`, `IsValid*ID`, `IDFromPublicKey`, `MatchPublicKeyToID`) reject non-canonical trailing pad bits, lowercase input, embedded whitespace/newlines, and trailing incomplete Base32 fragments. To keep file and environment loading ergonomic, `FromSeed`, `FromCurveSeed`, `FromPublicKey`, `Inspect`, and `DecodeSeed`/`DecodeSeedWithAlg` trim leading/trailing whitespace before canonical validation (embedded whitespace is still rejected). *(Legacy `xkv1` `Seal`/`Open` retains CR/LF stripping on `AlgX25519` peer public keys for backward compatibility.)*
-- **`PrefixByteCurve.String()`**: Now returns `"curve"` (previously `"x25519"`).
+- **`KeyPair` interface**: Includes `ID() (string, error)`, `Algorithm() Alg`, `SignWithContext(input []byte, context string) ([]byte, error)`, and `VerifyWithContext(input []byte, sig []byte, context string) error`.
+- **Strict canonical Base32 decoding**: Wire and validation APIs (`Decode`, `DecodeSeed`, `IsValidEncoding`, `IsValidPublic*Key`, `IsValid*ID`, `IDFromPublicKey`, `MatchPublicKeyToID`) reject non-canonical trailing pad bits, lowercase input, embedded whitespace/newlines, and trailing incomplete Base32 fragments. To keep file and environment loading ergonomic, `FromSeed`, `FromCurveSeed`, `FromPublicKey`, `Inspect`, and `DecodeSeed` trim leading/trailing whitespace before canonical validation (embedded whitespace is still rejected). *(Legacy `xkv1` `Seal`/`Open` retains CR/LF stripping on `AlgX25519` peer public keys for backward compatibility.)*
+- **`PrefixByteCurve.String()`**: Returns `"curve"` (was `"x25519"` in `v0.4.x`).
 
 ## License
 

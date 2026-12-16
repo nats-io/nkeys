@@ -34,7 +34,7 @@ func (p *pub) Algorithm() Alg {
 
 // PublicKey will return the encoded public key associated with the KeyPair.
 func (p *pub) PublicKey() (string, error) {
-	pk, err := EncodeWithAlg(p.pre, p.alg, p.pub)
+	pk, err := Encode(p.pre, p.alg, p.pub)
 	if err != nil {
 		return "", err
 	}
