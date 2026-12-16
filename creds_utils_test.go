@@ -121,14 +121,20 @@ func Test_ParseDecoratedUserNKeyEdgeCases(t *testing.T) {
 func roleSeeds(t *testing.T) map[PrefixByte]string {
 	t.Helper()
 	seeds := map[PrefixByte]string{}
-	for _, role := range seedRoles {
-		kp, err := CreatePair(role)
+	for _, role := range []PrefixByte{PrefixByteOperator, PrefixByteAccount, PrefixByteUser, PrefixByteServer, PrefixByteCluster} {
+		kp, err := CreatePair(role, AlgEd25519)
 		if err != nil {
 			t.Fatal(err)
 		}
 		seed, _ := kp.Seed()
 		seeds[role] = string(seed)
 	}
+	xkp, err := CreateCurveKeys(AlgX25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed, _ := xkp.Seed()
+	seeds[PrefixByteCurve] = string(seed)
 	return seeds
 }
 
@@ -369,7 +375,7 @@ func Test_FindBlockAllAlgorithms(t *testing.T) {
 	lens := map[int]bool{}
 	for role, b := range blocks {
 		for _, alg := range []Alg{AlgEd25519, AlgX25519, AlgMLDSA44, AlgMLDSA65, AlgMLDSA87, AlgXWingMLDSA44} {
-			kp, err := CreatePairWithAlg(role, alg)
+			kp, err := CreatePair(role, alg)
 			if err != nil {
 				continue // not a pairing nkeys makes
 			}
