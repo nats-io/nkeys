@@ -138,18 +138,19 @@ func newXWingCurveKP(master []byte) (*ckp, error) {
 	return pair, nil
 }
 
-// CreateCurveKeys will create a Curve typed KeyPair (defaults to AlgX25519).
-func CreateCurveKeys() (KeyPair, error) {
-	return CreateCurveKeysWithRand(nil)
+// CreateCurveKeys will create a Curve typed KeyPair for the given curve algorithm
+// (AlgXWingMLDSA44 or AlgX25519).
+func CreateCurveKeys(alg Alg) (KeyPair, error) {
+	return CreateCurveKeysWithRand(alg, nil)
 }
 
-// CreateCurveKeysWithRand will create a Curve typed KeyPair with specified rand source
-// (defaults to AlgX25519).
-func CreateCurveKeysWithRand(rr io.Reader) (KeyPair, error) {
-	return createCurvePairWithAlgAndRand(AlgX25519, rr)
+// CreateCurveKeysWithRand will create a Curve typed KeyPair for the given curve algorithm
+// and rand source. rr can be nil (defaults to crypto/rand.Reader).
+func CreateCurveKeysWithRand(alg Alg, rr io.Reader) (KeyPair, error) {
+	return createCurvePairWithRand(alg, rr)
 }
 
-func createCurvePairWithAlgAndRand(alg Alg, rr io.Reader) (KeyPair, error) {
+func createCurvePairWithRand(alg Alg, rr io.Reader) (KeyPair, error) {
 	if rr != nil && rr != rand.Reader && fips140.Enforced() {
 		return nil, ErrCustomEntropyFIPS
 	}
@@ -214,7 +215,7 @@ func createCurvePairWithAlgAndRand(alg Alg, rr io.Reader) (KeyPair, error) {
 // Leading and trailing whitespace is trimmed to support file/environment inputs; embedded whitespace
 // is rejected.
 func FromCurveSeed(seed []byte) (KeyPair, error) {
-	pb, alg, raw, err := DecodeSeedWithAlg(bytes.TrimSpace(seed))
+	pb, alg, raw, err := DecodeSeed(bytes.TrimSpace(seed))
 	if err != nil {
 		return nil, err
 	}
@@ -253,7 +254,7 @@ func (pair *ckp) Seed() ([]byte, error) {
 	if pair.wiped {
 		return nil, ErrInvalidCurveKey
 	}
-	return EncodeSeedWithAlg(PrefixByteCurve, pair.alg, pair.seed[:])
+	return EncodeSeed(PrefixByteCurve, pair.alg, pair.seed[:])
 }
 
 func (pair *ckp) rawPublicKey() ([]byte, error) {
@@ -275,7 +276,7 @@ func (pair *ckp) PublicKey() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	key, err := EncodeWithAlg(PrefixByteCurve, pair.alg, rawPub)
+	key, err := Encode(PrefixByteCurve, pair.alg, rawPub)
 	return string(key), err
 }
 
@@ -300,7 +301,7 @@ func (pair *ckp) PrivateKey() ([]byte, error) {
 	if pair.wiped {
 		return nil, ErrInvalidCurveKey
 	}
-	return EncodeWithAlg(PrefixBytePrivate, pair.alg, pair.seed[:])
+	return Encode(PrefixBytePrivate, pair.alg, pair.seed[:])
 }
 
 // decodePubCurveKey decodes a legacy X25519 curve public key, keeping base32 CR/LF leniency

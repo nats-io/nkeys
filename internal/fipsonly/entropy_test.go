@@ -26,27 +26,27 @@ import (
 	"github.com/nats-io/nkeys"
 )
 
-// TestCustomEntropyRefused checks that CreatePairWithRand / CreatePairWithAlgAndRand
+// TestCustomEntropyRefused checks that CreatePairWithRand
 // keep refusing caller-supplied entropy in FIPS-only mode, rather than turning it into
 // a key pair presented as generated.
 func TestCustomEntropyRefused(t *testing.T) {
 	for _, prefix := range signingPrefixes {
 		t.Run(prefix.String(), func(t *testing.T) {
 			entropy := bytes.NewReader(make([]byte, 32))
-			if _, err := nkeys.CreatePairWithRand(prefix, entropy); !errors.Is(err, nkeys.ErrCustomEntropyFIPS) {
+			if _, err := nkeys.CreatePairWithRand(prefix, nkeys.AlgEd25519, entropy); !errors.Is(err, nkeys.ErrCustomEntropyFIPS) {
 				t.Fatalf("CreatePairWithRand err = %v, want %v", err, nkeys.ErrCustomEntropyFIPS)
 			}
 			t.Run("ed25519", func(t *testing.T) {
 				entropy := bytes.NewReader(make([]byte, 32))
-				if kp, err := nkeys.CreatePairWithAlgAndRand(prefix, nkeys.AlgEd25519, entropy); !errors.Is(err, nkeys.ErrCustomEntropyFIPS) || kp != nil {
-					t.Fatalf("CreatePairWithAlgAndRand(ed25519) = (%v, %v), want (nil, %v)", kp, err, nkeys.ErrCustomEntropyFIPS)
+				if kp, err := nkeys.CreatePairWithRand(prefix, nkeys.AlgEd25519, entropy); !errors.Is(err, nkeys.ErrCustomEntropyFIPS) || kp != nil {
+					t.Fatalf("CreatePairWithRand(ed25519) = (%v, %v), want (nil, %v)", kp, err, nkeys.ErrCustomEntropyFIPS)
 				}
 			})
 			for _, alg := range []nkeys.Alg{nkeys.AlgMLDSA44, nkeys.AlgMLDSA65, nkeys.AlgMLDSA87} {
 				t.Run(alg.String(), func(t *testing.T) {
 					entropy := bytes.NewReader(make([]byte, 32))
-					if _, err := nkeys.CreatePairWithAlgAndRand(prefix, alg, entropy); !errors.Is(err, nkeys.ErrCustomEntropyFIPS) {
-						t.Fatalf("CreatePairWithAlgAndRand(%v) err = %v, want %v", alg, err, nkeys.ErrCustomEntropyFIPS)
+					if _, err := nkeys.CreatePairWithRand(prefix, alg, entropy); !errors.Is(err, nkeys.ErrCustomEntropyFIPS) {
+						t.Fatalf("CreatePairWithRand(%v) err = %v, want %v", alg, err, nkeys.ErrCustomEntropyFIPS)
 					}
 				})
 			}
