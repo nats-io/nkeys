@@ -634,7 +634,7 @@ func TestCrossLanguageVectors(t *testing.T) {
 			if err != nil {
 				t.Fatalf("FromSeed: %v", err)
 			}
-			if kpSeed.Algorithm() != alg || kpSeed.Algorithm().String() != v.Alg {
+			if kpSeed.Algorithm() != alg || !algNamed(kpSeed.Algorithm(), v.Alg) {
 				t.Fatalf("Algorithm() = %v (%q), want %v (%q)", kpSeed.Algorithm(), kpSeed.Algorithm().String(), alg, v.Alg)
 			}
 			if got := Prefix(v.PublicKey); got != pre {
@@ -782,13 +782,8 @@ func TestCrossLanguageVectors(t *testing.T) {
 
 	for _, xv := range vf.XKeyVectors {
 		t.Run("xkey/"+xv.Name, func(t *testing.T) {
-			var alg Alg
-			switch xv.Alg {
-			case AlgXWingMLDSA44.String():
-				alg = AlgXWingMLDSA44
-			case AlgX25519.String():
-				alg = AlgX25519
-			default:
+			alg, err := ParseAlg(xv.Alg)
+			if err != nil || (alg != AlgXWingMLDSA44 && alg != AlgX25519) {
 				t.Fatalf("unexpected xkey vector alg %q", xv.Alg)
 			}
 			sSeed, err := hex.DecodeString(xv.SenderRawSeedHex)
@@ -869,4 +864,10 @@ func TestCrossLanguageVectors(t *testing.T) {
 			}
 		})
 	}
+}
+
+// algNamed reports whether name, a test vector's label, names a
+func algNamed(a Alg, name string) bool {
+	got, err := ParseAlg(name)
+	return err == nil && got == a
 }
