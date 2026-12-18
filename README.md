@@ -196,7 +196,7 @@ Summary of `v1.0.0` changes:
 - **`Decode` and `DecodeSeed` return `Alg`**: `Decode(prefix, src) (Alg, []byte, error)` and `DecodeSeed(src) (PrefixByte, Alg, []byte, error)` decode both classical and post-quantum keys directly.
 - **Bounded decoding**: decoding refuses strings longer than 4,156 characters (the length of an ML-DSA-87 public key, the longest valid key). This applies to `Decode`, `IsValidEncoding`, `Algorithm`, `Prefix`, and `Inspect`; `v0.4.x` had no limit. `Encode` does not enforce it, so it can write a string that `Decode` refuses.
 - **`AlgUnknown` is the zero value (`0`)**: An uninitialized `Alg` fails loudly with `ErrInvalidAlgorithm` instead of silently selecting Ed25519.
-- **`nk` CLI defaults**: `nk -gen <role>` defaults to `ml-dsa-44` (`xwing-ml-dsa-44` for `curve`); pass `-alg ed25519` or `-alg x25519` for classical keys.
+- **`nk` CLI defaults**: `nk -gen <role>` defaults to `ML-DSA-44` (`X-Wing+ML-DSA-44` for `curve`); pass `-alg ed25519` or `-alg x25519` for classical keys.
 - **No cross-version XKey interoperability**: `xkv2` (`AlgXWingMLDSA44`) and `xkv1` (`AlgX25519`) keys cannot seal to or open from each other. Services that need to communicate with existing `xkv1` peers must retain or explicitly create an `AlgX25519` curve key alongside `AlgXWingMLDSA44`.
 - **`SealWithRand` on `xkv2`**: Custom `io.Reader` sources are rejected for `AlgXWingMLDSA44` (`ErrCustomEntropyUnsupported`, or `ErrCustomEntropyFIPS` in strict FIPS mode).
 - **`KeyPair` interface**: Includes `ID() (string, error)`, `Algorithm() Alg`, `SignWithContext(input []byte, context string) ([]byte, error)`, and `VerifyWithContext(input []byte, sig []byte, context string) error`.
