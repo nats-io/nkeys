@@ -10,7 +10,7 @@ This guide is for developers and coding agents upgrading Go repositories from `g
    - `Decode(expectedPrefix PrefixByte, src []byte) (Alg, []byte, error)`
    - `DecodeSeed(src []byte) (PrefixByte, Alg, []byte, error)`
 4. **`AlgUnknown` is now the zero value (`0`)**: An uninitialized `nkeys.Alg` (for example in an options struct) fails loudly with `ErrInvalidAlgorithm` instead of silently generating an Ed25519 key. Always use the named constants (`nkeys.AlgEd25519`, `nkeys.AlgMLDSA44`, `nkeys.AlgMLDSA65`, `nkeys.AlgMLDSA87`, `nkeys.AlgX25519`, `nkeys.AlgXWingMLDSA44`), never numeric literals.
-5. **`nk` CLI defaults switched to post-quantum**: `nk -gen <role>` defaults to `ml-dsa-44` for signing roles and `xwing-ml-dsa-44` for `curve` (pass `-alg ed25519` or `-alg x25519` to keep legacy classical output in scripts).
+5. **`nk` CLI defaults switched to post-quantum**: `nk -gen <role>` defaults to `ML-DSA-44` for signing roles and `X-Wing+ML-DSA-44` for `curve` (pass `-alg ed25519` or `-alg x25519` to keep legacy classical output in scripts).
 6. **New helper**: `ParseAlg(s string) (Alg, error)` parses canonical `Alg.String()` names (case-insensitively, trimmed) into an `Alg`.
 7. **Unchanged APIs**: `FromSeed`, `FromCurveSeed`, `FromPublicKey`, `FromPublicKeyPEM`, `FromPrivateKeyPEM`, `PublicKeyPEM`, `PrivateKeyPEM`, `CryptoPublicKey`, `CryptoSigner`, `Inspect`, `Algorithm`, `Prefix`, `SignatureAlgorithms`, `IDFromPublicKey`, `MatchPublicKeyToID`, `IsValid*`, `CompatibleKeyPair`, `ParseDecorated*`, `KeyPair` interface (unchanged since `v0.5.x`), and auth nonce `Context*` constants (`ContextClientAuthNonceV1`, `ContextLeafAuthNonceV1`, `ContextProxyAuthNonceV1`) are unchanged — they auto-detect the algorithm from the wire format. *(Note: `ContextJWTV2` from the retracted `v0.5.0` was removed in `v0.5.1`; RFC 9964 ML-DSA JWTs use empty context `""` via `Sign`/`Verify`.)*
 
@@ -132,7 +132,7 @@ After running `gofmt -r`, run `go test -run=^$ ./...` and inspect every remainin
    - `PrefixByteCurve.String()` returns `"curve"` (was `"x25519"` in `v0.4.x`).
    - Under Go's strict FIPS 140-3 mode (`GODEBUG=fips140=only`), `AlgX25519` key creation and custom entropy readers fail cleanly with an error; use `AlgXWingMLDSA44` and `nil`/`crypto/rand.Reader`.
 7. **Shell scripts invoking `nk`**:
-   - `nk -gen <role>` now defaults to `ml-dsa-44` (`xwing-ml-dsa-44` for `curve`). Add `-alg ed25519` or `-alg x25519` in scripts that expect classical 56-character public keys.
+   - `nk -gen <role>` now defaults to `ML-DSA-44` (`X-Wing+ML-DSA-44` for `curve`). Add `-alg ed25519` or `-alg x25519` in scripts that expect classical 56-character public keys.
 
 ## Step 3: Verify
 
