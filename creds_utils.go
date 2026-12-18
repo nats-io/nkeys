@@ -344,6 +344,28 @@ func brokenArmor(contents []byte, markers [][]int) (int, string) {
 	return -1, ""
 }
 
+// DecorateSeed returns seed in a block labeled for its role, such as
+//
+//	-----BEGIN USER NKEY SEED-----
+//	<seed>
+//	-----END USER NKEY SEED-----
+//
+// for a seed of any role and algorithm. It returns the error decoding seed
+// when it doesn't decode, and ErrInvalidBlock when it isn't a seed.
+func DecorateSeed(seed []byte) ([]byte, error) {
+	seed = bytes.TrimSpace(seed)
+	if len(seed) < 2 || seed[0] != 'S' {
+		return nil, ErrInvalidBlock
+	}
+	// the role is the seed's second letter; DecorateBlock decodes the seed
+	for _, p := range seedRoles {
+		if seed[1] == seedLetter(p) {
+			return DecorateBlock(Block(strings.ToUpper(p.String())+" NKEY SEED"), seed)
+		}
+	}
+	return nil, ErrInvalidBlock
+}
+
 // DecorateBlock returns value in a block labeled b, which FindBlock reads:
 //
 //	-----BEGIN <b>-----
@@ -351,7 +373,8 @@ func brokenArmor(contents []byte, markers [][]int) (int, string) {
 //	-----END <b>-----
 //
 // It returns ErrInvalidBlock when b isn't words of letters, digits and
-// underscores, or value doesn't have the shape b calls for, and
+// underscores, or value doesn't have the shape b calls for, the error
+// decoding a seed that doesn't decode, and
 // ErrBlockTooLarge when the block would be larger than MaxDecoratedSize.
 func DecorateBlock(b Block, value []byte) ([]byte, error) {
 	label := words(string(b))
@@ -367,6 +390,15 @@ func DecorateBlock(b Block, value []byte) ([]byte, error) {
 	}
 	if !validValue(label, value) {
 		return nil, ErrInvalidBlock
+	}
+	// a seed is decoded, without building the key, so a truncated seed or
+	// one with a bad checksum is never written
+	if endsWith(label, seedWords) {
+		_, _, raw, err := DecodeSeed(value)
+		clear(raw)
+		if err != nil {
+			return nil, err
+		}
 	}
 	l := strings.Join(label, " ")
 	n := 4*len(blockDashes) + len("BEGIN \n\nEND \n") + 2*len(l) + len(value)

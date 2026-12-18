@@ -806,3 +806,69 @@ func Test_FindBlockNonStrictNeverWrongKind(t *testing.T) {
 		}
 	}
 }
+
+// badCRC returns seed with its last character changed, so it has the shape
+// of a seed but its checksum doesn't match
+func badCRC(seed string) string {
+	last := seed[len(seed)-1]
+	c := byte('A')
+	if last == 'A' {
+		c = 'B'
+	}
+	return seed[:len(seed)-1] + string(c)
+}
+
+// a seed of every role and algorithm is labeled for its role, and FindBlock
+// reads it back with that role's block
+func Test_DecorateSeedLabels(t *testing.T) {
+	for _, c := range []struct {
+		pre  PrefixByte
+		algs []Alg
+		b    Block
+	}{
+		{PrefixByteOperator, []Alg{AlgEd25519, AlgMLDSA44}, BlockOperatorSeed},
+		{PrefixByteAccount, []Alg{AlgEd25519, AlgMLDSA65}, BlockAccountSeed},
+		{PrefixByteUser, []Alg{AlgEd25519, AlgMLDSA44, AlgMLDSA65, AlgMLDSA87}, BlockUserSeed},
+		{PrefixByteServer, []Alg{AlgEd25519, AlgMLDSA44}, BlockServerSeed},
+		{PrefixByteCluster, []Alg{AlgEd25519, AlgMLDSA44}, BlockClusterSeed},
+		{PrefixByteCurve, []Alg{AlgX25519, AlgXWingMLDSA44}, BlockCurveSeed},
+	} {
+		for _, alg := range c.algs {
+			kp, err := CreatePair(c.pre, alg)
+			if err != nil {
+				t.Fatalf("%v %v: %v", c.pre, alg, err)
+			}
+			seed, _ := kp.Seed()
+			d, err := DecorateSeed(append(seed, '\n'))
+			if err != nil {
+				t.Fatalf("%v %v: DecorateSeed = %v", c.pre, alg, err)
+			}
+			want := blockDashes + "BEGIN " + string(c.b) + blockDashes + "\n" + string(seed) + "\n" + blockDashes + "END " + string(c.b) + blockDashes + "\n"
+			if string(d) != want {
+				t.Fatalf("%v %v: DecorateSeed wrote a different block", c.pre, alg)
+			}
+			if v, err := FindBlock(d, c.b); err != nil || !bytes.Equal(v, seed) {
+				t.Fatalf("%v %v: FindBlock = %v", c.pre, alg, err)
+			}
+		}
+	}
+}
+
+// a seed is decoded before it's written, and the error decoding it is
+// returned as is
+func Test_DecorateSeedRejects(t *testing.T) {
+	if _, err := DecorateBlock(BlockUserSeed, []byte(badCRC(credsSeed))); err != ErrInvalidChecksum {
+		t.Fatalf("DecorateBlock = %v, want %v", err, ErrInvalidChecksum)
+	}
+	if _, err := DecorateSeed([]byte(badCRC(credsSeed))); err != ErrInvalidChecksum {
+		t.Fatalf("DecorateSeed = %v, want %v", err, ErrInvalidChecksum)
+	}
+	for name, v := range map[string]string{
+		"a jwt":    credsJwt,
+		"a public": "UDXU4RCSJNZOIQHZNWXHXORDPRTGNJAHAHFRGZNEEJCPQTT2M7NLCNF4",
+	} {
+		if _, err := DecorateSeed([]byte(v)); err != ErrInvalidBlock {
+			t.Fatalf("%s: DecorateSeed = %v, want %v", name, err, ErrInvalidBlock)
+		}
+	}
+}
