@@ -171,11 +171,16 @@ func FindBlock(contents []byte, b Block) ([]byte, error) {
 	return nil, ErrNoBlockFound
 }
 
+// blockDashes frame the BEGIN and END lines of a block: five hyphens on
+// each side of both lines, as in PEM (RFC 7468). FindBlock reads three or
+// more, so blocks written with six hyphens on the END line still read.
+const blockDashes = "-----"
+
 // DecorateBlock returns value in a block labeled b, which FindBlock reads:
 //
 //	-----BEGIN <b>-----
 //	<value>
-//	------END <b>------
+//	-----END <b>-----
 //
 // It returns ErrInvalidBlock when b isn't words of letters, digits and
 // underscores, or value doesn't have the shape b calls for, and
@@ -196,19 +201,19 @@ func DecorateBlock(b Block, value []byte) ([]byte, error) {
 		return nil, ErrInvalidBlock
 	}
 	l := strings.Join(label, " ")
-	n := 35 + 2*len(l) + len(value)
+	n := 4*len(blockDashes) + len("BEGIN \n\nEND \n") + 2*len(l) + len(value)
 	if n > MaxDecoratedSize {
 		return nil, ErrBlockTooLarge
 	}
 	// sized exactly, so the value, which may be a seed, is never copied twice
 	out := make([]byte, 0, n)
-	out = append(out, "-----BEGIN "...)
+	out = append(out, blockDashes+"BEGIN "...)
 	out = append(out, l...)
-	out = append(out, "-----\n"...)
+	out = append(out, blockDashes+"\n"...)
 	out = append(out, value...)
-	out = append(out, "\n------END "...)
+	out = append(out, "\n"+blockDashes+"END "...)
 	out = append(out, l...)
-	out = append(out, "------\n"...)
+	out = append(out, blockDashes+"\n"...)
 	return out, nil
 }
 

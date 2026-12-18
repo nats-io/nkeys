@@ -166,20 +166,30 @@ func Test_FindBlockRoundTrip(t *testing.T) {
 	}
 }
 
-// the writer produces today's creds layout
+// the writer uses five hyphens on both lines, as PEM does
 func Test_DecorateBlockLayout(t *testing.T) {
-	j, err := DecorateBlock(BlockUserJWT, []byte(credsJwt))
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, err := DecorateBlock(BlockUserSeed, []byte(credsSeed))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, part := range [][]byte{j, s} {
-		if !strings.Contains(decoratedCreds, string(part)) {
-			t.Fatalf("layout changed:\n%s", part)
+	for b, v := range map[Block]string{BlockUserJWT: credsJwt, BlockUserSeed: credsSeed} {
+		got, err := DecorateBlock(b, []byte(v))
+		if err != nil {
+			t.Fatal(err)
 		}
+		want := "-----BEGIN " + string(b) + "-----\n" + v + "\n-----END " + string(b) + "-----\n"
+		if string(got) != want {
+			t.Fatalf("DecorateBlock(%q) =\n%s\nwant\n%s", b, got, want)
+		}
+		if cap(got) != len(got) {
+			t.Fatalf("DecorateBlock(%q) sized %d for %d bytes", b, cap(got), len(got))
+		}
+	}
+}
+
+// files written with six hyphens on the END line still read
+func Test_FindBlockSixHyphenEnd(t *testing.T) {
+	if v, err := FindBlock([]byte(decoratedCreds), BlockUserJWT); err != nil || string(v) != credsJwt {
+		t.Fatalf("FindBlock(jwt) = %q, %v", v, err)
+	}
+	if v, err := FindBlock([]byte(decoratedCreds), BlockUserSeed); err != nil || string(v) != credsSeed {
+		t.Fatalf("FindBlock(seed) = %q, %v", v, err)
 	}
 }
 
