@@ -3,6 +3,7 @@ package nkeys
 import (
 	"bytes"
 	"errors"
+	"math/rand/v2"
 	"strings"
 	"testing"
 )
@@ -266,7 +267,7 @@ func Test_FindBlockKinds(t *testing.T) {
 		"account seed in user":   {strings.Replace(seedBlock, credsSeed, seeds[PrefixByteAccount], 1), BlockSeed, ErrInvalidBlock},
 		"bare account as user":   {seeds[PrefixByteAccount], BlockUserSeed, ErrNoBlockFound},
 		"user block as account":  {seedBlock, BlockAccountSeed, ErrNoBlockFound},
-		"begin/end disagree":     {"-----BEGIN NATS ACCOUNT JWT-----\n" + credsJwt + "\n------END NATS USER JWT------\n", BlockJWT, ErrNoBlockFound},
+		"begin/end disagree":     {"-----BEGIN NATS ACCOUNT JWT-----\n" + credsJwt + "\n------END NATS USER JWT------\n", BlockJWT, nil},
 		"label word, not suffix": {"-----BEGIN NATS USER JWTX-----\n" + credsJwt + "\n------END NATS USER JWTX------\n", BlockJWT, ErrNoBlockFound},
 		"empty":                  {" \n ", BlockJWT, ErrNoBlockFound},
 		"empty label":            {credsJwt, "", ErrInvalidBlock},
@@ -424,6 +425,384 @@ func Test_FindBlockSeedAlphabet(t *testing.T) {
 		}
 		if _, err := DecorateBlock(BlockUserSeed, []byte(bad)); !errors.Is(err, ErrInvalidBlock) {
 			t.Fatalf("DecorateBlock with %q: %v", c, err)
+		}
+	}
+}
+
+// a block labeled as asked must be whole, as PEM readers require: a broken
+// a jwt block that isn't whole or doesn't hold a jwt is invalid; armor
+// that isn't well formed is never a block; other blocks, whole or not, are
+// skipped, as Go's encoding/pem skips them
+func Test_FindBlockBrokenArmor(t *testing.T) {
+	jwtBlock := "-----BEGIN NATS USER JWT-----\n" + credsJwt + "\n-----END NATS USER JWT-----\n"
+	seedBlock := "-----BEGIN USER NKEY SEED-----\n" + credsSeed + "\n-----END USER NKEY SEED-----\n"
+	nbsp := strings.Replace(jwtBlock, "BEGIN ", "BEGIN\u00a0", 1)
+	for name, c := range map[string]struct {
+		in   string
+		want error
+	}{
+		"no end":               {"-----BEGIN NATS USER JWT-----\n" + credsJwt + "\n", ErrInvalidBlock},
+		"no end, then a block": {"-----BEGIN NATS USER JWT-----\n" + credsJwt + "\n" + seedBlock, ErrInvalidBlock},
+		"not a value":          {strings.Replace(jwtBlock, credsJwt, "helloworld", 1), ErrInvalidBlock},
+		"two words":            {strings.Replace(jwtBlock, credsJwt, "hello world", 1), ErrInvalidBlock},
+		"split jwt":            {strings.Replace(jwtBlock, credsJwt, credsJwt[:40]+"\n"+credsJwt[40:], 1), ErrInvalidBlock},
+		"empty":                {strings.Replace(jwtBlock, credsJwt, "", 1), ErrInvalidBlock},
+		"nbsp alone":           {nbsp, ErrNoBlockFound},
+		"nbsp with a seed":     {seedBlock + nbsp, ErrNoBlockFound},
+		"nbsp in label":        {strings.Replace(jwtBlock, "NATS USER", "NATS\u00a0USER", 1), ErrNoBlockFound},
+		"end with no begin":    {credsJwt + "\n-----END NATS USER JWT-----\n", ErrNoBlockFound},
+		"broken other, none":   {strings.Replace(seedBlock, "END USER", "END USR", 1), ErrNoBlockFound},
+	} {
+		if v, err := FindBlock([]byte(c.in), BlockJWT); !errors.Is(err, c.want) {
+			t.Errorf("%s: FindBlock = %q, %v; want %v", name, v, err, c.want)
+		}
+	}
+	for name, in := range map[string]string{
+		"end typo":               strings.Replace(jwtBlock, "END NATS USER", "END NATS USR", 1),
+		"end typo, with seed":    seedBlock + strings.Replace(jwtBlock, "END NATS USER", "END NATS USR", 1),
+		"other first":            seedBlock + jwtBlock,
+		"other with no end":      "-----BEGIN USER NKEY SEED-----\n" + credsSeed + "\n" + jwtBlock,
+		"other with end typo":    strings.Replace(seedBlock, "END USER", "END USR", 1) + jwtBlock,
+		"other with nbsp":        strings.Replace(seedBlock, "BEGIN ", "BEGIN\u00a0", 1) + jwtBlock,
+		"bad first, good second": strings.Replace(jwtBlock, credsJwt, "helloworld", 1) + jwtBlock,
+		"lower case markers":     strings.ToLower(jwtBlock[:30]) + credsJwt + "\n-----end nats user jwt-----\n",
+		"six hyphens on end":     "-----BEGIN NATS USER JWT-----\n" + credsJwt + "\n------END NATS USER JWT------\n",
+		"dashes in a comment":    "# --- my creds ---\n" + jwtBlock,
+	} {
+		if v, err := FindBlock([]byte(in), BlockJWT); err != nil || string(v) != credsJwt {
+			t.Errorf("%s: FindBlock = %q, %v", name, v, err)
+		}
+	}
+}
+
+// layouts of block pieces, one piece per line, checking which value is
+// returned or which error
+func Test_FindBlockLayouts(t *testing.T) {
+	const jwt2 = "eyJhIjoiYiJ9.eyJhIjoiYiJ9.QkJC"
+	pieces := map[string]string{
+		"begin-jwt":       "-----BEGIN NATS USER JWT-----",
+		"end-jwt":         "-----END NATS USER JWT-----",
+		"begin-seed":      "-----BEGIN USER NKEY SEED-----",
+		"end-seed":        "-----END USER NKEY SEED-----",
+		"begin-jwt-nbsp":  "-----BEGIN\u00a0NATS USER JWT-----",
+		"end-wrong-label": "-----END NATS USR JWT-----",
+		"jwt":             credsJwt,
+		"jwt2":            jwt2,
+		"seed":            credsSeed,
+		"helloworld":      "helloworld",
+		"comment":         "# a comment",
+	}
+	for _, c := range []struct {
+		layout string
+		want   string // the piece returned
+		err    error
+	}{
+		// found
+		{"begin-jwt jwt end-jwt", "jwt", nil},
+		{"jwt", "jwt", nil},
+		{"comment jwt", "jwt", nil},
+		{"begin-seed seed end-seed begin-jwt jwt end-jwt", "jwt", nil},
+		{"begin-jwt jwt end-jwt begin-seed seed end-seed", "jwt", nil},
+		{"begin-jwt jwt end-jwt begin-jwt jwt2 end-jwt", "jwt", nil},
+		{"begin-jwt jwt end-jwt begin-jwt helloworld end-jwt", "jwt", nil},
+		{"comment begin-jwt jwt end-jwt comment", "jwt", nil},
+		// nothing after the block asked for is read
+		{"begin-jwt jwt end-jwt begin-seed seed", "jwt", nil},
+		{"begin-jwt jwt end-jwt begin-seed seed end-wrong-label", "jwt", nil},
+		{"begin-jwt jwt end-jwt end-seed", "jwt", nil},
+		{"begin-jwt jwt end-jwt begin-jwt-nbsp", "jwt", nil},
+		{"begin-jwt jwt end-jwt end-jwt", "jwt", nil},
+		// skipped: a stray END, a BEGIN with no END, a broken block, as Go's
+		// encoding/pem skips them
+		{"begin-jwt-nbsp jwt2 end-jwt begin-jwt jwt end-jwt", "jwt", nil},
+		{"end-jwt begin-jwt jwt end-jwt", "jwt", nil},
+		{"end-seed begin-jwt jwt end-jwt", "jwt", nil},
+		{"begin-seed seed end-wrong-label begin-jwt jwt end-jwt", "jwt", nil},
+		{"begin-seed begin-jwt jwt end-jwt end-seed", "jwt", nil},
+		{"begin-seed seed begin-jwt jwt end-jwt", "jwt", nil},
+		{"begin-jwt begin-jwt jwt end-jwt", "jwt", nil},
+		{"begin-jwt jwt2 begin-jwt jwt end-jwt", "jwt", nil},
+		{"begin-jwt begin-jwt jwt end-jwt end-jwt", "jwt", nil},
+		{"begin-jwt helloworld end-jwt begin-jwt jwt end-jwt", "jwt", nil},
+		{"begin-jwt jwt end-wrong-label", "jwt", nil},
+		{"begin-jwt jwt end-seed", "jwt", nil},
+		// none
+		{"", "", ErrNoBlockFound},
+		{"comment", "", ErrNoBlockFound},
+		{"seed", "", ErrNoBlockFound},
+		{"begin-seed seed end-seed", "", ErrNoBlockFound},
+		{"begin-seed seed end-seed comment", "", ErrNoBlockFound},
+		// armor that isn't well formed is never a block, and turns off reading
+		// the file as undecorated
+		{"begin-jwt-nbsp jwt end-jwt", "", ErrNoBlockFound},
+		{"begin-jwt-nbsp jwt", "", ErrNoBlockFound},
+		{"begin-seed seed end-seed begin-jwt-nbsp jwt end-jwt", "", ErrNoBlockFound},
+		{"jwt end-jwt", "", ErrNoBlockFound},
+		{"end-jwt", "", ErrNoBlockFound},
+		{"begin-seed seed", "", ErrNoBlockFound},
+		{"begin-seed seed end-wrong-label", "", ErrNoBlockFound},
+		{"begin-seed seed end-seed end-jwt", "", ErrNoBlockFound},
+		// a jwt block seen, but none whole with a jwt in it
+		{"begin-jwt jwt", "", ErrInvalidBlock},
+		{"begin-jwt", "", ErrInvalidBlock},
+		{"begin-jwt end-jwt", "", ErrInvalidBlock},
+		{"begin-jwt helloworld end-jwt", "", ErrInvalidBlock},
+		{"begin-jwt seed end-jwt", "", ErrInvalidBlock},
+		{"begin-jwt jwt jwt end-jwt", "", ErrInvalidBlock},
+		{"begin-jwt jwt jwt2 end-jwt", "", ErrInvalidBlock},
+		{"begin-jwt comment jwt end-jwt", "", ErrInvalidBlock},
+		{"begin-jwt begin-seed seed end-seed jwt end-jwt", "", ErrInvalidBlock},
+	} {
+		var lines []string
+		for _, p := range strings.Fields(c.layout) {
+			lines = append(lines, pieces[p])
+		}
+		v, err := FindBlock([]byte(strings.Join(lines, "\n")), BlockJWT)
+		if !errors.Is(err, c.err) || string(v) != pieces[c.want] {
+			t.Errorf("%q: FindBlock = %q, %v; want %s, %v", c.layout, v, err, c.want, c.err)
+		}
+	}
+}
+
+// creds need both blocks: junk outside them stops neither read, a broken
+// block stops its own
+func Test_FindBlockCredsBothReads(t *testing.T) {
+	jwtBlock := "-----BEGIN NATS USER JWT-----\n" + credsJwt + "\n-----END NATS USER JWT-----\n"
+	seedBlock := "-----BEGIN USER NKEY SEED-----\n" + credsSeed + "\n-----END USER NKEY SEED-----\n"
+	for name, junk := range map[string]string{
+		"stray end":  "-----END NATS USER JWT-----\n",
+		"no end":     "-----BEGIN NATS USER JWT-----\n" + credsJwt + "\n",
+		"nbsp begin": "-----BEGIN\u00a0USER NKEY SEED-----\n",
+	} {
+		for where, in := range map[string]string{
+			"before":  junk + jwtBlock + seedBlock,
+			"between": jwtBlock + junk + seedBlock,
+			"after":   jwtBlock + seedBlock + junk,
+		} {
+			_, jerr := FindBlock([]byte(in), BlockUserJWT)
+			_, serr := FindBlock([]byte(in), BlockUserSeed)
+			if jerr != nil || serr != nil {
+				t.Errorf("%s %s: jwt %v, seed %v", name, where, jerr, serr)
+			}
+		}
+	}
+	broken := strings.Replace(jwtBlock, credsJwt, "# a comment\n"+credsJwt, 1) + seedBlock
+	if _, err := FindBlock([]byte(broken), BlockUserJWT); !errors.Is(err, ErrInvalidBlock) {
+		t.Errorf("comment in the jwt block: jwt %v", err)
+	}
+	if _, err := FindBlock([]byte(broken), BlockUserSeed); err != nil {
+		t.Errorf("comment in the jwt block: seed %v", err)
+	}
+}
+
+// errors say where the problem is, in lines and characters from 1, and
+// never include the value
+func Test_FindBlockErrorPosition(t *testing.T) {
+	const (
+		begin = "-----BEGIN NATS USER JWT-----\n"
+		end   = "-----END NATS USER JWT-----\n"
+	)
+	bad := credsSeed[:3] + "a" + credsSeed[4:]
+	for _, c := range []struct {
+		name string
+		in   string
+		b    Block
+		want error
+		msg  string
+	}{
+		{"no end", begin + credsJwt + "\n", BlockJWT, ErrInvalidBlock,
+			"line 1, col 1: NATS USER JWT has no matching END"},
+		{"no end, another begin", "# creds\n" + begin + credsJwt + "\n" + begin + credsJwt + "\n" + end, BlockJWT, nil, ""},
+		{"no end, then a seed", begin + credsJwt + "\n-----BEGIN USER NKEY SEED-----\n" + credsSeed + "\n-----END USER NKEY SEED-----\n", BlockJWT, ErrInvalidBlock,
+			"line 1, col 1: NATS USER JWT has no matching END"},
+		{"end label isn't checked", begin + credsJwt + "\n-----END NATS USR JWT-----\n", BlockJWT, nil, ""},
+		{"comment inside", begin + "# a comment\n" + credsJwt + "\n" + end, BlockJWT, ErrInvalidBlock,
+			"line 2, col 1: unexpected character in a JWT"},
+		{"space in value", begin + "  hello world\n" + end, BlockJWT, ErrInvalidBlock,
+			"line 2, col 8: unexpected U+0020 ' ' in a JWT"},
+		{"split jwt", begin + credsJwt[:40] + "\n" + credsJwt[40:] + "\n" + end, BlockJWT, ErrInvalidBlock,
+			"line 2, col 41: unexpected U+000A '\\n' in a JWT"},
+		{"not a jwt", begin + "helloworld\n" + end, BlockJWT, ErrInvalidBlock,
+			"line 2, col 1: value isn't a JWT"},
+		{"empty", begin + end, BlockJWT, ErrInvalidBlock,
+			"line 2, col 1: block has no value"},
+		{"bad seed character", "-----BEGIN USER NKEY SEED-----\n" + bad + "\n-----END USER NKEY SEED-----\n", BlockSeed, ErrInvalidBlock,
+			"line 2, col 4: unexpected character in a user seed"},
+		{"nbsp", "-----BEGIN\u00a0NATS USER JWT-----\n" + credsJwt + "\n" + end, BlockJWT, ErrNoBlockFound,
+			"line 1, col 11: unexpected U+00A0 '\\u00a0' in a BEGIN or END line"},
+		{"nbsp, indented with nbsp", "\u00a0\u00a0-----BEGIN NATS\u00a0USER JWT-----\r\n" + credsJwt + "\r\n" + end, BlockJWT, ErrNoBlockFound,
+			"line 1, col 18: unexpected U+00A0 '\\u00a0' in a BEGIN or END line"},
+		{"nbsp on line 4", "# creds\n-----BEGIN USER NKEY SEED-----\n" + credsSeed + "\n-----END\u00a0USER NKEY SEED-----\n", BlockJWT, ErrNoBlockFound,
+			"line 4, col 9: unexpected U+00A0 '\\u00a0' in a BEGIN or END line"},
+		{"comment like armor", "  # ---- BEGIN notes\n" + credsSeed + "\n", BlockSeed, ErrNoBlockFound,
+			"line 1, col 5: line starts like a BEGIN or END line but isn't one"},
+		{"no block", "-----BEGIN USER NKEY SEED-----\n" + credsSeed + "\n-----END USER NKEY SEED-----\n", BlockJWT, ErrNoBlockFound, ""},
+	} {
+		v, err := FindBlock([]byte(c.in), c.b)
+		if c.want == nil {
+			if err != nil {
+				t.Errorf("%s: FindBlock = %v", c.name, err)
+			}
+			continue
+		}
+		if !errors.Is(err, c.want) {
+			t.Errorf("%s: FindBlock = %q, %v; want %v", c.name, v, err, c.want)
+			continue
+		}
+		want := c.want.Error()
+		if c.msg != "" {
+			want += ": " + c.msg
+		}
+		if err.Error() != want {
+			t.Errorf("%s:\n got %s\nwant %s", c.name, err, want)
+		}
+		if strings.Contains(err.Error(), credsSeed[:8]) || strings.Contains(err.Error(), bad[:8]) || strings.Contains(err.Error(), credsJwt[:8]) {
+			t.Errorf("%s: error has the value: %s", c.name, err)
+		}
+	}
+	// the deprecated functions keep the position
+	_, err := ParseDecoratedJWT([]byte(begin + "helloworld\n" + end))
+	if !errors.Is(err, ErrNoJWTFound) || !errors.Is(err, ErrInvalidBlock) || !strings.HasSuffix(err.Error(), "line 2, col 1: value isn't a JWT") {
+		t.Errorf("ParseDecoratedJWT = %v", err)
+	}
+}
+
+// files 2.14 (nkeys v0.4.17, jwt v2.8.3) read that FindBlock doesn't, each
+// a broken BEGIN or END line around a good value: those readers ignored
+// labels and looked only for a token between lines of hyphens, and the seed
+// reader fell back to any line starting with SO, SA or SU. RFC 7468 doesn't
+// allow these, but FindBlockNonStrict reads them. A mismatched END label,
+// which RFC 7468 lets a reader ignore, is read by both.
+func Test_FindBlockNotReadSince214(t *testing.T) {
+	const (
+		jwtBegin  = "-----BEGIN NATS USER JWT-----\n"
+		jwtEnd    = "------END NATS USER JWT------\n"
+		seedBegin = "-----BEGIN USER NKEY SEED-----\n"
+		seedEnd   = "------END USER NKEY SEED------\n"
+	)
+	jwtBlock := jwtBegin + credsJwt + "\n" + jwtEnd
+	seedBlock := seedBegin + credsSeed + "\n" + seedEnd
+	nbsp := func(s string) string { return strings.Replace(s, "BEGIN ", "BEGIN\u00a0", 1) }
+	foo := func(s string) string {
+		return strings.NewReplacer("NATS USER JWT", "FOO", "USER NKEY SEED", "FOO").Replace(s)
+	}
+	for _, c := range []struct {
+		name      string
+		in        string
+		jwt, seed bool // read now
+		jwtErr    error
+		seedErr   error
+	}{
+		// creds: a client needs both
+		{"creds, nbsp in the jwt BEGIN", nbsp(jwtBlock) + seedBlock, false, true, ErrNoBlockFound, nil},
+		{"creds, nbsp in the seed BEGIN", jwtBlock + nbsp(seedBlock), true, false, nil, ErrNoBlockFound},
+		{"creds, jwt END deleted", jwtBegin + credsJwt + "\n" + seedBlock, false, true, ErrInvalidBlock, nil},
+		{"creds, truncated in the seed block", jwtBlock + seedBegin + credsSeed + "\n", true, false, nil, ErrInvalidBlock},
+		{"creds, labels that aren't nats labels", foo(jwtBlock + seedBlock), false, false, ErrNoBlockFound, ErrNoBlockFound},
+		{"creds, jwt END label typo", jwtBegin + credsJwt + "\n------END NATS USR JWT------\n" + seedBlock, true, true, nil, nil},
+		// jwt files
+		{"jwt file, nbsp in BEGIN", nbsp(jwtBlock), false, false, ErrNoBlockFound, ErrNoBlockFound},
+		{"jwt file, label that isn't a nats label", foo(jwtBlock), false, false, ErrNoBlockFound, ErrNoBlockFound},
+		{"jwt file, END label typo", jwtBegin + credsJwt + "\n------END NATS USR JWT------\n", true, false, nil, ErrNoBlockFound},
+		// seed files
+		{"seed file, nbsp in BEGIN", nbsp(seedBlock), false, false, ErrNoBlockFound, ErrNoBlockFound},
+		{"seed file, END deleted", seedBegin + credsSeed + "\n", false, false, ErrNoBlockFound, ErrInvalidBlock},
+		{"seed file, label that isn't a nats label", foo(seedBlock), false, false, ErrNoBlockFound, ErrNoBlockFound},
+	} {
+		v, err := FindBlock([]byte(c.in), BlockJWT)
+		if (err == nil) != c.jwt || (c.jwt && string(v) != credsJwt) || (!c.jwt && !errors.Is(err, c.jwtErr)) {
+			t.Errorf("%s: jwt %q, %v", c.name, v, err)
+		}
+		v, err = FindBlock([]byte(c.in), BlockSeed)
+		if (err == nil) != c.seed || (c.seed && string(v) != credsSeed) || (!c.seed && !errors.Is(err, c.seedErr)) {
+			t.Errorf("%s: seed %q, %v", c.name, v, err)
+		}
+	}
+	// FindBlockNonStrict and the deprecated functions clients call read
+	// them all, as 2.14 did
+	for _, in := range []string{
+		nbsp(jwtBlock) + seedBlock,
+		jwtBlock + nbsp(seedBlock),
+		jwtBegin + credsJwt + "\n" + seedBlock,
+		jwtBlock + seedBegin + credsSeed + "\n",
+		foo(jwtBlock + seedBlock),
+	} {
+		if v, err := FindBlockNonStrict([]byte(in), BlockJWT); err != nil || string(v) != credsJwt {
+			t.Errorf("FindBlockNonStrict(jwt) = %q, %v\n%s", v, err, in)
+		}
+		if v, err := FindBlockNonStrict([]byte(in), BlockSeed); err != nil || string(v) != credsSeed {
+			t.Errorf("FindBlockNonStrict(seed) = %q, %v\n%s", v, err, in)
+		}
+		if v, err := ParseDecoratedJWT([]byte(in)); err != nil || v != credsJwt {
+			t.Errorf("ParseDecoratedJWT = %q, %v\n%s", v, err, in)
+		}
+		if _, err := ParseDecoratedUserNKey([]byte(in)); err != nil {
+			t.Errorf("ParseDecoratedUserNKey = %v\n%s", err, in)
+		}
+	}
+	for _, in := range []string{nbsp(jwtBlock), foo(jwtBlock)} {
+		if v, err := FindBlockNonStrict([]byte(in), BlockJWT); err != nil || string(v) != credsJwt {
+			t.Errorf("FindBlockNonStrict(jwt file) = %q, %v\n%s", v, err, in)
+		}
+	}
+	for _, in := range []string{nbsp(seedBlock), seedBegin + credsSeed + "\n", foo(seedBlock)} {
+		if v, err := FindBlockNonStrict([]byte(in), BlockSeed); err != nil || string(v) != credsSeed {
+			t.Errorf("FindBlockNonStrict(seed file) = %q, %v\n%s", v, err, in)
+		}
+	}
+}
+
+// where 2.14 returned a value of the wrong kind with no error, such as the
+// seed for the jwt, FindBlockNonStrict fails
+func Test_FindBlockNonStrictWrongValue(t *testing.T) {
+	const (
+		jwtBegin  = "-----BEGIN NATS USER JWT-----\n"
+		jwtEnd    = "------END NATS USER JWT------\n"
+		seedBegin = "-----BEGIN USER NKEY SEED-----\n"
+		seedEnd   = "------END USER NKEY SEED------\n"
+	)
+	seedBlock := seedBegin + credsSeed + "\n" + seedEnd
+	for name, c := range map[string]struct {
+		in string
+		b  Block
+	}{
+		"comment in the jwt block, 2.14 gave the seed": {jwtBegin + "# a comment\n" + credsJwt + "\n" + jwtEnd + seedBlock, BlockJWT},
+		"jwt twice in its block, 2.14 gave the seed":   {jwtBegin + credsJwt + "\n" + credsJwt + "\n" + jwtEnd + seedBlock, BlockJWT},
+		"helloworld in the jwt block":                  {jwtBegin + "helloworld\n" + jwtEnd + seedBlock, BlockJWT},
+		"values swapped, jwt":                          {jwtBegin + credsSeed + "\n" + jwtEnd + seedBegin + credsJwt + "\n" + seedEnd, BlockJWT},
+		"values swapped, seed":                         {jwtBegin + credsSeed + "\n" + jwtEnd + seedBegin + credsJwt + "\n" + seedEnd, BlockSeed},
+		"jwt file, comment inside, 2.14 gave the file": {jwtBegin + "# a comment\n" + credsJwt + "\n" + jwtEnd, BlockJWT},
+	} {
+		if v, err := FindBlockNonStrict([]byte(c.in), c.b); err == nil {
+			t.Errorf("%s: FindBlockNonStrict = %q", name, v)
+		}
+	}
+}
+
+// in any layout of pieces, FindBlockNonStrict and the deprecated functions
+// never return a value of the wrong kind
+func Test_FindBlockNonStrictNeverWrongKind(t *testing.T) {
+	pieces := []string{
+		"-----BEGIN NATS USER JWT-----", "-----END NATS USER JWT-----", "------END NATS USER JWT------",
+		"-----BEGIN USER NKEY SEED-----", "-----END USER NKEY SEED-----",
+		"-----BEGIN\u00a0NATS USER JWT-----", "-----BEGIN FOO-----", "-----END FOO-----",
+		credsJwt, credsSeed, "helloworld", "# a comment", "",
+	}
+	r := rand.New(rand.NewPCG(1, 2))
+	for range 20000 {
+		var lines []string
+		for range 1 + r.IntN(7) {
+			lines = append(lines, pieces[r.IntN(len(pieces))])
+		}
+		in := []byte(strings.Join(lines, []string{"\n", "\r\n", " "}[r.IntN(3)]))
+		if v, err := FindBlockNonStrict(in, BlockJWT); err == nil && string(v) != credsJwt {
+			t.Fatalf("jwt = %q from\n%s", v, in)
+		}
+		if v, err := FindBlockNonStrict(in, BlockSeed); err == nil && string(v) != credsSeed {
+			t.Fatalf("seed = %q from\n%s", v, in)
+		}
+		if v, err := ParseDecoratedJWT(in); err == nil && v != credsJwt {
+			t.Fatalf("ParseDecoratedJWT = %q from\n%s", v, in)
 		}
 	}
 }
