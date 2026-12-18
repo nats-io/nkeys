@@ -40,7 +40,7 @@ func usage() {
 	log.Fatalf(`Usage: nk [options]
     -v                    Show version
     -gen <type>           Generate key for [user|account|server|cluster|operator|curve]
-    -alg <alg>            Algorithm for -gen: [ml-dsa-44|ml-dsa-65|ml-dsa-87|ed25519|xwing-ml-dsa-44|x25519] (default ml-dsa-44; xwing-ml-dsa-44 for curve)
+    -alg <alg>            Algorithm for -gen: [ML-DSA-44|ML-DSA-65|ML-DSA-87|Ed25519|X-Wing+ML-DSA-44|X25519], any case (default ML-DSA-44; X-Wing+ML-DSA-44 for curve)
     -sign <file>          Sign <file> with -inkey <keyfile>
     -verify <file>        Verify <file> with -inkey <keyfile> or -pubin <public> and -sigfile <file>
     -seal <file>          Encrypt <file> to -out <file> from -inkey <sender curve seed> to -peerkey <recipient curve public key>
@@ -75,7 +75,7 @@ func main() {
 	var outFile = flag.String("out", "", "Output file for -seal and -open")
 
 	var keyType = flag.String("gen", "", "Generate key for <type>, e.g. nk -gen user")
-	var algName = flag.String("alg", "", "Algorithm for -gen: [ml-dsa-44|ml-dsa-65|ml-dsa-87|ed25519|xwing-ml-dsa-44|x25519] (defaults to ml-dsa-44/xwing-ml-dsa-44)")
+	var algName = flag.String("alg", "", "Algorithm for -gen: [ML-DSA-44|ML-DSA-65|ML-DSA-87|Ed25519|X-Wing+ML-DSA-44|X25519], any case (defaults to ML-DSA-44/X-Wing+ML-DSA-44)")
 	var pubout = flag.Bool("pubout", false, "Output public key")
 	var idout = flag.Bool("idout", false, "Output canonical key ID")
 	var pemOut = flag.Bool("pem", false, "Export key in standard PEM format")
@@ -418,39 +418,28 @@ func preForType(keyType string) nkeys.PrefixByte {
 }
 
 func algForFlag(pre nkeys.PrefixByte, algName string) nkeys.Alg {
-	algName = strings.ToLower(strings.TrimSpace(algName))
+	algName = strings.TrimSpace(algName)
 	if algName == "" {
 		if pre == nkeys.PrefixByteCurve {
 			return nkeys.AlgXWingMLDSA44
 		}
 		return nkeys.AlgMLDSA44
 	}
-	// Accept short CLI aliases in addition to canonical nkeys.ParseAlg names.
-	switch algName {
-	case "mldsa44":
-		algName = "ml-dsa-44"
-	case "mldsa65":
-		algName = "ml-dsa-65"
-	case "mldsa87":
-		algName = "ml-dsa-87"
-	case "xwing", "x-wing":
-		algName = "xwing-ml-dsa-44"
-	}
 	alg, err := nkeys.ParseAlg(algName)
 	if err != nil {
 		if pre == nkeys.PrefixByteCurve {
-			log.Fatalf("Curve keys support -alg [xwing-ml-dsa-44|x25519] (got %q)", algName)
+			log.Fatalf("Curve keys support -alg [X-Wing+ML-DSA-44|X25519] (got %q)", algName)
 		}
-		log.Fatalf("Unknown algorithm %q; expected [ml-dsa-44|ml-dsa-65|ml-dsa-87|ed25519]", algName)
+		log.Fatalf("Unknown algorithm %q; expected [ML-DSA-44|ML-DSA-65|ML-DSA-87|Ed25519]", algName)
 	}
 	if pre == nkeys.PrefixByteCurve {
 		if alg != nkeys.AlgXWingMLDSA44 && alg != nkeys.AlgX25519 {
-			log.Fatalf("Curve keys support -alg [xwing-ml-dsa-44|x25519] (got %q)", algName)
+			log.Fatalf("Curve keys support -alg [X-Wing+ML-DSA-44|X25519] (got %q)", algName)
 		}
 		return alg
 	}
 	if !alg.CanVerify() {
-		log.Fatalf("Unknown algorithm %q; expected [ml-dsa-44|ml-dsa-65|ml-dsa-87|ed25519]", algName)
+		log.Fatalf("Unknown algorithm %q; expected [ML-DSA-44|ML-DSA-65|ML-DSA-87|Ed25519]", algName)
 	}
 	return alg
 }

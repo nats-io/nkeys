@@ -123,7 +123,21 @@ func TestParseAlg(t *testing.T) {
 			}
 		}
 	}
-	for _, bad := range []string{"", " ", "unknown", "ed25519-nkey", "mldsa44", "rsa", "xwing"} {
+	// every spelling in use parses to the same Alg
+	for in, want := range map[string]Alg{
+		"Ed25519": AlgEd25519, "ed25519": AlgEd25519,
+		"ML-DSA-44": AlgMLDSA44, "ml-dsa-44": AlgMLDSA44, "mldsa44": AlgMLDSA44, "ML_DSA_44": AlgMLDSA44,
+		"ML-DSA-65": AlgMLDSA65, "mldsa65": AlgMLDSA65,
+		"ML-DSA-87": AlgMLDSA87, "mldsa87": AlgMLDSA87,
+		"X25519": AlgX25519, "x25519": AlgX25519,
+		"X-Wing+ML-DSA-44": AlgXWingMLDSA44, "X-Wing + ML-DSA-44": AlgXWingMLDSA44, "xwing-ml-dsa-44": AlgXWingMLDSA44,
+		"X-Wing": AlgXWingMLDSA44, "x-wing": AlgXWingMLDSA44, "xwing": AlgXWingMLDSA44,
+	} {
+		if got, err := ParseAlg(in); err != nil || got != want {
+			t.Fatalf("ParseAlg(%q) = (%v, %v), want (%v, nil)", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"", " ", "unknown", "ed25519-nkey", "mldsa", "rsa", "xwingmldsa65"} {
 		if got, err := ParseAlg(bad); !errors.Is(err, ErrInvalidAlgorithm) || got != AlgUnknown {
 			t.Fatalf("ParseAlg(%q) = (%v, %v), want (%v, %v)", bad, got, err, AlgUnknown, ErrInvalidAlgorithm)
 		}
