@@ -2,10 +2,12 @@ package nkeys
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // Block is the label of a decorated block, such as "USER NKEY SEED" in
@@ -40,11 +42,18 @@ const (
 // largest size the jwt library accepts (1MB) with a seed and its banner.
 const MaxDecoratedSize = 1024*1024 + 4096
 
-// blockRE matches a decorated block, capturing the BEGIN label, the value
-// and the END label. Any whitespace is allowed around the value and the
-// BEGIN/END lines (indentation, trailing spaces, CRLF, blank lines, no final
-// newline). Labels have no dashes, so a match never spans two blocks.
-var blockRE = regexp.MustCompile(`-{3,}[ \t]*(?i:BEGIN)[ \t]+([^\r\n-]+?)[ \t]*-{3,}\s+([\w\-.=]+)\s+-{3,}[ \t]*(?i:END)[ \t]+([^\r\n-]+?)[ \t]*-{3,}`)
+// markerRE matches a BEGIN or END line, capturing which it is and its
+// label. Like PEM readers, it allows only ASCII: spaces and tabs between
+// words, and labels of letters, digits and underscores. Any whitespace is
+// allowed around the lines (indentation, trailing spaces, CRLF, blank lines,
+// no final newline).
+var markerRE = regexp.MustCompile(`-{3,}[ \t]*(?i:(BEGIN|END))[ \t]+([A-Za-z0-9_]+(?:[ \t]+[A-Za-z0-9_]+)*)[ \t]*-{3,}`)
+
+// brokenMarkerRE matches a line that starts like a BEGIN or END line,
+// including one markerRE doesn't match, such as one with a non-breaking
+// space, so a file with armor that isn't well formed isn't read as
+// undecorated.
+var brokenMarkerRE = regexp.MustCompile(`(?im)^[^\w\r\n-]*-{3,}[^\w\r\n-]*(?:BEGIN|END)`)
 
 // seedRoles are the roles a seed can have. A seed label names its role as
 // PrefixByte.String does, such as USER.
@@ -84,14 +93,28 @@ func endsWith(label, suffix []string) bool {
 	return len(suffix) > 0 && len(suffix) <= len(label) && slices.Equal(label[len(label)-len(suffix):], suffix)
 }
 
+// isValueChar reports whether r is a character a block value has.
+func isValueChar(r rune) bool {
+	return (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' || r == '.' || r == '='
+}
+
+// isBase32 reports whether r is a character of an encoded seed.
+func isBase32(r rune) bool {
+	return (r >= 'A' && r <= 'Z') || (r >= '2' && r <= '7')
+}
+
 // isValue reports whether v is made of the characters a block value has.
 func isValue(v []byte) bool {
-	for _, c := range v {
-		if (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' && c != '-' && c != '.' && c != '=' {
-			return false
-		}
+	return len(v) > 0 && bytes.IndexFunc(v, func(r rune) bool { return !isValueChar(r) }) < 0
+}
+
+// seedRole returns the role a seed label names, such as USER for USER NKEY
+// SEED, or "".
+func seedRole(label []string) string {
+	if len(label) > len(seedWords) {
+		return label[len(label)-len(seedWords)-1]
 	}
-	return len(v) > 0
+	return ""
 }
 
 // validValue reports whether v has the shape label calls for: a JWT for a
@@ -105,20 +128,7 @@ func validValue(label []string, v []byte) bool {
 		if len(v) < 2 || len(v) > maxEncodedSeedLen || v[0] != 'S' {
 			return false
 		}
-		named := ""
-		if len(label) > len(seedWords) {
-			named = label[len(label)-len(seedWords)-1]
-		}
-		if !isSeedRole(v[1], named) {
-			return false
-		}
-		// check we are base 32
-		for _, c := range v {
-			if (c < 'A' || c > 'Z') && (c < '2' || c > '7') {
-				return false
-			}
-		}
-		return true
+		return isSeedRole(v[1], seedRole(label)) && bytes.IndexFunc(v, func(r rune) bool { return !isBase32(r) }) < 0
 	}
 	return isValue(v)
 }
@@ -130,9 +140,21 @@ func validValue(label []string, v []byte) bool {
 // returned for a JWT. The value isn't decoded: FromSeed or a JWT decoder do
 // that. It aliases contents, so wipe contents when done with it.
 //
+// Blocks are read as Go's encoding/pem reads them, with the leniency RFC
+// 7468 allows: an END line closes the last BEGIN line before it, whatever
+// its label, and anything else, such as a BEGIN with no END or a block whose
+// value doesn't have the shape its label calls for, is skipped. Unlike RFC
+// 7468, BEGIN and END lines may have three or more hyphens, as files
+// written before have six on the END line, and labels may be in any case.
+// The first block labeled b whose value has the right shape is returned. A file with any armor, even armor that isn't
+// well formed, is never read as undecorated.
+//
 // It returns ErrNoBlockFound when no block is labeled b, ErrInvalidBlock
-// when the value doesn't have the shape b calls for, and ErrBlockTooLarge
-// when contents is larger than MaxDecoratedSize.
+// when a block labeled b was seen but none was whole with a value of the
+// right shape, and ErrBlockTooLarge when contents is larger than
+// MaxDecoratedSize. When it can say where the problem is, the error wraps
+// ErrInvalidBlock or ErrNoBlockFound with the line and column, and why, but
+// never with any of contents; compare errors with errors.Is.
 func FindBlock(contents []byte, b Block) ([]byte, error) {
 	if len(contents) > MaxDecoratedSize {
 		return nil, ErrBlockTooLarge
@@ -141,40 +163,186 @@ func FindBlock(contents []byte, b Block) ([]byte, error) {
 	if len(want) == 0 {
 		return nil, ErrInvalidBlock
 	}
-	decorated := false
-	for rest := contents; ; {
-		m := blockRE.FindSubmatchIndex(rest)
-		if m == nil {
-			break
+	// the first problem with a block labeled b is kept to report where it is
+	markers := markerRE.FindAllSubmatchIndex(contents, -1)
+	var begin []int
+	var bl []string
+	var invalid error
+	fail := func(i int, reason string) {
+		if invalid == nil {
+			invalid = blockError(ErrInvalidBlock, contents, i, reason)
 		}
-		decorated = true
-		begin := words(string(rest[m[2]:m[3]]))
-		if endsWith(begin, want) && slices.Equal(begin, words(string(rest[m[6]:m[7]]))) {
-			v := rest[m[4]:m[5]]
-			if !validValue(begin, v) {
-				return nil, ErrInvalidBlock
-			}
+	}
+	unclosed := func() {
+		if begin != nil && endsWith(bl, want) {
+			fail(begin[0], strings.Join(bl, " ")+" has no matching END")
+		}
+	}
+	for _, m := range markers {
+		if bytes.EqualFold(contents[m[2]:m[3]], []byte("BEGIN")) {
+			unclosed()
+			begin, bl = m, words(string(contents[m[4]:m[5]]))
+			continue
+		}
+		if begin == nil {
+			// an END with no BEGIN
+			continue
+		}
+		v := contents[begin[1]:m[0]]
+		lead := bytes.TrimLeft(v, " \t\r\n")
+		start := begin[1] + len(v) - len(lead)
+		v = bytes.TrimRight(lead, " \t\r\n")
+		begin = nil
+		if !endsWith(bl, want) {
+			continue
+		}
+		if validValue(bl, v) {
 			return v, nil
 		}
-		rest = rest[m[1]:]
+		at, reason := valueProblem(bl, v)
+		fail(start+at, reason)
 	}
-	if decorated {
+	unclosed()
+	if invalid != nil {
+		return nil, invalid
+	}
+	// armor that isn't well formed, such as a BEGIN line with a non-breaking
+	// space, is never read as a block, and the file isn't read as undecorated
+	if i, reason := brokenArmor(contents, markers); i >= 0 {
+		return nil, blockError(ErrNoBlockFound, contents, i, reason)
+	}
+	if len(markers) > 0 {
 		return nil, ErrNoBlockFound
 	}
+	if v := firstLine(contents, func(l []byte) bool { return validValue(want, l) }); v != nil {
+		return v, nil
+	}
+	return nil, ErrNoBlockFound
+}
+
+// firstLine returns the first line of contents, trimmed, that match accepts,
+// or nil.
+func firstLine(contents []byte, match func([]byte) bool) []byte {
 	for rest := contents; len(rest) > 0; {
 		var line []byte
 		line, rest, _ = bytes.Cut(rest, []byte("\n"))
-		if v := bytes.TrimSpace(line); validValue(want, v) {
-			return v, nil
+		if l := bytes.TrimSpace(line); match(l) {
+			return l
 		}
 	}
-	return nil, ErrNoBlockFound
+	return nil
 }
 
 // blockDashes frame the BEGIN and END lines of a block: five hyphens on
 // each side of both lines, as in PEM (RFC 7468). FindBlock reads three or
 // more, so blocks written with six hyphens on the END line still read.
 const blockDashes = "-----"
+
+// legacyRE is how releases before FindBlock found values: any token on its
+// own line between two lines starting and ending with hyphens, whatever
+// they say.
+var legacyRE = regexp.MustCompile(`\s*(?:(?:[-]{3,}.*[-]{3,}\r?\n)([\w\-.=]+)(?:\r?\n[-]{3,}.*[-]{3,}(\r?\n|\z)))`)
+
+// FindBlockNonStrict is FindBlock that also reads what releases before
+// FindBlock read: when FindBlock can't read contents, the value is picked as
+// those releases did, ignoring labels and broken armor such as a BEGIN line
+// with a non-breaking space or a missing END line. A JWT is the first token
+// on its own line between lines of hyphens, and a seed the second such token
+// or the first line that starts like a seed. Unlike those releases, the
+// value picked must have the shape b calls for, so a seed is never returned
+// for a JWT; otherwise it returns FindBlock's error.
+//
+// Use FindBlock to read only well formed armor, and FindBlockNonStrict where
+// a file that worked before must keep working.
+func FindBlockNonStrict(contents []byte, b Block) ([]byte, error) {
+	v, err := FindBlock(contents, b)
+	if err == nil || errors.Is(err, ErrBlockTooLarge) {
+		return v, err
+	}
+	want := words(string(b))
+	var c []byte
+	items := legacyRE.FindAllSubmatch(contents, -1)
+	switch {
+	case endsWith(want, jwtWords):
+		if len(items) > 0 {
+			c = items[0][1]
+		}
+	case endsWith(want, seedWords):
+		if len(items) > 1 {
+			c = items[1][1]
+			break
+		}
+		c = firstLine(contents, func(l []byte) bool { return len(l) > 1 && l[0] == 'S' && isSeedRole(l[1], "") })
+	}
+	if c == nil || !validValue(want, c) {
+		return nil, err
+	}
+	return c, nil
+}
+
+// blockError wraps err with the line and column, counted from 1 in
+// characters, of byte offset i in contents, and why. It never includes
+// contents, which may hold a seed.
+func blockError(err error, contents []byte, i int, reason string) error {
+	line := bytes.Count(contents[:i], []byte("\n")) + 1
+	col := utf8.RuneCount(contents[bytes.LastIndexByte(contents[:i], '\n')+1:i]) + 1
+	return fmt.Errorf("%w: line %d, col %d: %s", err, line, col, reason)
+}
+
+// describe names character r without giving away a character of a value:
+// only white space, control and non-ASCII characters, which no value has,
+// are named.
+func describe(r rune) string {
+	if r < 0x21 || r > 0x7e {
+		return fmt.Sprintf("unexpected %U %q", r, r)
+	}
+	return "unexpected character"
+}
+
+// valueProblem returns the offset in v of its first character that a value
+// labeled label can't have, or 0, and why v isn't a value of that shape.
+func valueProblem(label []string, v []byte) (int, string) {
+	kind, ok := "value", isValueChar
+	switch {
+	case endsWith(label, jwtWords):
+		kind = "a JWT"
+	case endsWith(label, seedWords):
+		kind, ok = "a seed", isBase32
+		if r := seedRole(label); r != "" {
+			kind = "a " + strings.ToLower(r) + " seed"
+		}
+	}
+	if len(v) == 0 {
+		return 0, "block has no value"
+	}
+	if i := bytes.IndexFunc(v, func(r rune) bool { return !ok(r) }); i >= 0 {
+		r, _ := utf8.DecodeRune(v[i:])
+		return i, describe(r) + " in " + kind
+	}
+	return 0, "value isn't " + kind
+}
+
+// brokenArmor returns the offset of the first line that starts like a BEGIN
+// or END line but isn't one markerRE matched, at its first character armor
+// can't have when there is one, and why; or -1.
+func brokenArmor(contents []byte, markers [][]int) (int, string) {
+	for _, m := range brokenMarkerRE.FindAllIndex(contents, -1) {
+		i := m[0] + bytes.IndexByte(contents[m[0]:m[1]], '-')
+		if slices.ContainsFunc(markers, func(k []int) bool { return k[0] == i }) {
+			continue
+		}
+		line := contents[i:]
+		if n := bytes.IndexAny(line, "\r\n"); n >= 0 {
+			line = line[:n]
+		}
+		if j := bytes.IndexFunc(line, func(r rune) bool { return r != ' ' && r != '\t' && !isValueChar(r) }); j >= 0 {
+			r, _ := utf8.DecodeRune(line[j:])
+			return i + j, describe(r) + " in a BEGIN or END line"
+		}
+		return i, "line starts like a BEGIN or END line but isn't one"
+	}
+	return -1, ""
+}
 
 // DecorateBlock returns value in a block labeled b, which FindBlock reads:
 //
@@ -218,11 +386,13 @@ func DecorateBlock(b Block, value []byte) ([]byte, error) {
 }
 
 // ParseDecoratedJWT takes a creds file, decorated or not, and returns the JWT,
-// or ErrNoJWTFound, wrapping FindBlock's error when it has a reason.
+// read as FindBlockNonStrict reads it, or ErrNoJWTFound, wrapping the reason
+// when there is one.
 //
-// Deprecated: use FindBlock with BlockJWT.
+// Deprecated: use FindBlock with BlockJWT to read only well formed armor, or
+// FindBlockNonStrict to read what this function reads.
 func ParseDecoratedJWT(contents []byte) (string, error) {
-	v, err := FindBlock(contents, BlockJWT)
+	v, err := FindBlockNonStrict(contents, BlockJWT)
 	if err == ErrNoBlockFound {
 		return "", ErrNoJWTFound
 	}
@@ -233,21 +403,26 @@ func ParseDecoratedJWT(contents []byte) (string, error) {
 }
 
 // ParseDecoratedNKey takes a creds or seed file, decorated or not, finds the
-// seed and creates a key pair from it. Only operator, account and user seeds
-// are accepted.
+// seed as FindBlockNonStrict finds it and creates a key pair from it. Only
+// operator, account and user seeds are accepted.
 //
-// Deprecated: use FindBlock with BlockSeed and FromSeed.
+// Deprecated: use FindBlock with BlockSeed and FromSeed to read only well
+// formed armor, or FindBlockNonStrict with BlockSeed and FromSeed to read
+// what this function reads.
 func ParseDecoratedNKey(contents []byte) (KeyPair, error) {
-	seed, err := FindBlock(contents, BlockSeed)
+	seed, err := FindBlockNonStrict(contents, BlockSeed)
 	if err == ErrNoBlockFound {
 		return nil, ErrNoSeedFound
+	}
+	if errors.Is(err, ErrNoBlockFound) {
+		return nil, fmt.Errorf("%w: %w", ErrNoSeedFound, err)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidNkeySeed, err)
 	}
 	kp, err := FromSeed(seed)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrInvalidNkeySeed, err)
 	}
 	switch role(kp) {
 	case PrefixByteOperator, PrefixByteAccount, PrefixByteUser:
@@ -258,11 +433,12 @@ func ParseDecoratedNKey(contents []byte) (KeyPair, error) {
 }
 
 // ParseDecoratedUserNKey takes a creds file, decorated or not, finds the seed
-// and creates a key pair from it. Creds hold user seeds, so any other kind of
-// seed returns ErrInvalidUserSeed.
+// as FindBlockNonStrict finds it and creates a key pair from it. Creds hold
+// user seeds, so any other kind of seed returns ErrInvalidUserSeed.
 //
-// Deprecated: use FindBlock with BlockSeed and FromSeed, and check the
-// key is a user key.
+// Deprecated: use FindBlock with BlockSeed and FromSeed to read only well
+// formed armor, or FindBlockNonStrict with BlockSeed and FromSeed to read
+// what this function reads, and check the key is a user key.
 func ParseDecoratedUserNKey(contents []byte) (KeyPair, error) {
 	nk, err := ParseDecoratedNKey(contents)
 	if err != nil {
