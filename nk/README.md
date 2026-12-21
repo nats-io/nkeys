@@ -27,7 +27,7 @@ Create an NKey seed of the given type. Type can be **user**, **account**, **serv
 Algorithm to use with `-gen`: **ML-DSA-44**, **ML-DSA-65**, **ML-DSA-87**, **Ed25519**, **X-Wing+ML-DSA-44**, or **X25519**.
 - `-alg` takes an algorithm's name in any case, with or without separators (`ML-DSA-44`, `ml-dsa-44` and `mldsa44` are the same; `X-Wing`, `xwing` and `X-Wing+ML-DSA-44` name the composite curve key).
 - Signing types (`user`, `account`, `server`, `cluster`, `operator`) default to **ML-DSA-44** (pass `-alg ed25519` for classical Ed25519, or `ML-DSA-65`/`ML-DSA-87` for higher PQ tiers).
-- `curve` defaults to **xwing-ml-dsa-44** (pass `-alg x25519` for classical X25519).
+- `curve` defaults to **X-Wing+ML-DSA-44** (pass `-alg x25519` for classical X25519).
 
 `-sign file`
 
@@ -123,7 +123,7 @@ UPQ2RSQ2A4EXFRD4A5SX6TABRQH7HDU5QEANGPMO5VNKNLFGAX64RPJW2JBQ
 > nk -gen operator -alg ml-dsa-87 -idout
 > nk -gen account -alg ml-dsa-65 -idout
 
-# Post-quantum XKey (xwing-ml-dsa-44, default) vs. classical X25519
+# Post-quantum XKey (X-Wing+ML-DSA-44, default) vs. classical X25519
 > nk -gen curve -idout
 > nk -gen curve -alg x25519 -pubout
 ```
