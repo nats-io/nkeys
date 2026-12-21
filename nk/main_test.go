@@ -497,6 +497,7 @@ func TestNKSealOpenFIPS(t *testing.T) {
 		t.Fatalf("-seal with x25519 in fips mode: %v\n%s", err, out)
 	}
 }
+
 func TestGetVersionUsesLinkerVersion(t *testing.T) {
 	orig := Version
 	defer func() { Version = orig }()
