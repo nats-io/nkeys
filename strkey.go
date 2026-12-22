@@ -23,6 +23,7 @@ import (
 	"encoding/base32"
 	"encoding/binary"
 	"strings"
+	"unicode"
 )
 
 // PrefixByte is a lead byte representing the key role (top 5 bits).
@@ -103,42 +104,56 @@ const (
 	pqParamXWingMLDSA44 byte = 22 // Base32 'W'
 )
 
-// String returns the human-readable algorithm name.
+// String returns the algorithm's official name: Ed25519, ML-DSA-44,
+// ML-DSA-65, ML-DSA-87 (FIPS 204), X25519, or X-Wing+ML-DSA-44 for the
+// composite curve key.
 func (a Alg) String() string {
 	switch a {
 	case AlgEd25519:
-		return "ed25519"
+		return "Ed25519"
 	case AlgMLDSA44:
-		return "ml-dsa-44"
+		return "ML-DSA-44"
 	case AlgMLDSA65:
-		return "ml-dsa-65"
+		return "ML-DSA-65"
 	case AlgMLDSA87:
-		return "ml-dsa-87"
+		return "ML-DSA-87"
 	case AlgX25519:
-		return "x25519"
+		return "X25519"
 	case AlgXWingMLDSA44:
-		return "xwing-ml-dsa-44"
+		return "X-Wing+ML-DSA-44"
 	default:
 		return "unknown"
 	}
 }
 
-// ParseAlg parses a canonical algorithm name (as returned by Alg.String(),
-// case-insensitively with leading/trailing whitespace trimmed) into an Alg.
-// Unrecognized names and "unknown" return (AlgUnknown, ErrInvalidAlgorithm).
+// ParseAlg returns the Alg named by s. Case and the separators space, '-',
+// '_' and '+' are ignored, so the official name (as String returns it) and
+// spellings such as ml-dsa-44, mldsa44, xwing-ml-dsa-44, x-wing or xwing are
+// all accepted. Unrecognized names and "unknown" return (AlgUnknown,
+// ErrInvalidAlgorithm).
 func ParseAlg(s string) (Alg, error) {
-	switch strings.ToLower(strings.TrimSpace(s)) {
+	n := strings.Map(func(r rune) rune {
+		switch r {
+		case ' ', '\t', '-', '_', '+':
+			return -1
+		}
+		return unicode.ToLower(r)
+	}, s)
+	switch n {
 	case "ed25519":
 		return AlgEd25519, nil
-	case "ml-dsa-44":
+	case "mldsa44":
 		return AlgMLDSA44, nil
-	case "ml-dsa-65":
+	case "mldsa65":
 		return AlgMLDSA65, nil
-	case "ml-dsa-87":
+	case "mldsa87":
 		return AlgMLDSA87, nil
 	case "x25519":
 		return AlgX25519, nil
-	case "xwing-ml-dsa-44":
+	// "xwing" alone names the composite, as it's the only x-wing algorithm;
+	// if a plain x-wing key is added, "xwing" must map to it and the
+	// composite only to its full name
+	case "xwingmldsa44", "xwing":
 		return AlgXWingMLDSA44, nil
 	default:
 		return AlgUnknown, ErrInvalidAlgorithm
