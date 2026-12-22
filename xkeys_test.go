@@ -33,7 +33,7 @@ import (
 func testCurveV2(t *testing.T, kp KeyPair) {
 	t.Helper()
 
-	if kp.Algorithm() != AlgXWingMLDSA44 || kp.Algorithm().String() != "xwing-ml-dsa-44" {
+	if kp.Algorithm() != AlgXWingMLDSA44 || kp.Algorithm().String() != "X-Wing+ML-DSA-44" {
 		t.Fatalf("Expected Algorithm() = AlgXWingMLDSA44, got %v (%q)", kp.Algorithm(), kp.Algorithm().String())
 	}
 
@@ -203,8 +203,8 @@ func testCurveV1(t *testing.T, kp KeyPair) {
 	if pb, salg, _, err := DecodeSeed(seed); err != nil || pb != PrefixByteCurve || salg != AlgX25519 {
 		t.Fatalf("Expected a proper seed string, got %s", seed)
 	}
-	if kp.Algorithm() != AlgX25519 || kp.Algorithm() == AlgEd25519 || kp.Algorithm().String() != "x25519" {
-		t.Fatalf("Expected Algorithm() = AlgX25519 (\"x25519\"), got %v (%q)", kp.Algorithm(), kp.Algorithm().String())
+	if kp.Algorithm() != AlgX25519 || kp.Algorithm() == AlgEd25519 || kp.Algorithm().String() != "X25519" {
+		t.Fatalf("Expected Algorithm() = AlgX25519 (\"X25519\"), got %v (%q)", kp.Algorithm(), kp.Algorithm().String())
 	}
 
 	// Check public key
