@@ -224,7 +224,7 @@ func TestNKCurveEdgeCasesAndEntropy(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected -gen curve -alg xwing-ml-dsa-44 -pem to fail, got:\n%s", out)
 	}
-	if !strings.Contains(string(out), "-pem is not supported for xwing-ml-dsa-44") {
+	if !strings.Contains(string(out), "-pem is not supported for X-Wing+ML-DSA-44") {
 		t.Fatalf("unexpected error for -gen curve -alg xwing-ml-dsa-44 -pem: %s", out)
 	}
 

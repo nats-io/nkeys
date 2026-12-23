@@ -25,6 +25,7 @@ import (
 	"os"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -54,7 +55,7 @@ func usage() {
 	log.Fatalf(`Usage: nk [options]
     -v, -version          Show version
     -gen <type>           Generate key for [user|account|server|cluster|operator|curve]
-    -alg <alg>            Algorithm for -gen: [ml-dsa-44|ml-dsa-65|ml-dsa-87|ed25519|xwing-ml-dsa-44|x25519] (default ml-dsa-44; xwing-ml-dsa-44 for curve)
+    -alg <alg>            %s
     -sign <file>          Sign <file> with -inkey <keyfile>
     -verify <file>        Verify <file> with -inkey <keyfile> or -pubin <public> and -sigfile <file>
     -seal <file>          Encrypt <file> to -out <file> from -inkey <sender curve seed> to -peerkey <recipient curve public key>
@@ -70,7 +71,7 @@ func usage() {
     -e                    Entropy file, e.g. /dev/urandom
     -pre <vanity>         Attempt to generate key ID with given prefix, e.g. nk -gen user -pre derek
     -maxpre <N>           Maximum attempts at generating the correct key prefix, default is 10,000,000
-`)
+`, algUsage())
 }
 
 func main() {
@@ -89,7 +90,7 @@ func main() {
 	var outFile = flag.String("out", "", "Output file for -seal and -open")
 
 	var keyType = flag.String("gen", "", "Generate key for <type>, e.g. nk -gen user")
-	var algName = flag.String("alg", "", "Algorithm for -gen: [ml-dsa-44|ml-dsa-65|ml-dsa-87|ed25519|xwing-ml-dsa-44|x25519] (defaults to ml-dsa-44/xwing-ml-dsa-44)")
+	var algName = flag.String("alg", "", algUsage())
 	var pubout = flag.Bool("pubout", false, "Output public key")
 	var idout = flag.Bool("idout", false, "Output canonical key ID")
 	var pemOut = flag.Bool("pem", false, "Export key in standard PEM format")
@@ -432,40 +433,41 @@ func preForType(keyType string) nkeys.PrefixByte {
 	return nkeys.PrefixByteUnknown
 }
 
-func algForFlag(pre nkeys.PrefixByte, algName string) nkeys.Alg {
-	algName = strings.ToLower(strings.TrimSpace(algName))
-	if algName == "" {
-		if pre == nkeys.PrefixByteCurve {
-			return nkeys.AlgXWingMLDSA44
-		}
-		return nkeys.AlgMLDSA44
+// algsFor returns the algorithms keys with prefix pre can have, and the
+// default
+func algsFor(pre nkeys.PrefixByte) ([]nkeys.Alg, nkeys.Alg) {
+	if pre == nkeys.PrefixByteCurve {
+		return []nkeys.Alg{nkeys.AlgXWingMLDSA44, nkeys.AlgX25519}, nkeys.AlgXWingMLDSA44
 	}
-	// Accept short CLI aliases in addition to canonical nkeys.ParseAlg names.
-	switch algName {
-	case "mldsa44":
-		algName = "ml-dsa-44"
-	case "mldsa65":
-		algName = "ml-dsa-65"
-	case "mldsa87":
-		algName = "ml-dsa-87"
-	case "xwing", "x-wing":
-		algName = "xwing-ml-dsa-44"
+	return nkeys.SignatureAlgorithms(), nkeys.AlgMLDSA44
+}
+
+// algNames returns the names of algs, as -alg takes them
+func algNames(algs []nkeys.Alg) string {
+	names := make([]string, len(algs))
+	for i, a := range algs {
+		names[i] = a.String()
+	}
+	return "[" + strings.Join(names, "|") + "]"
+}
+
+// algUsage describes -alg
+func algUsage() string {
+	signing, sd := algsFor(nkeys.PrefixByteUser)
+	curve, cd := algsFor(nkeys.PrefixByteCurve)
+	return fmt.Sprintf("Algorithm for -gen: %s, or %s for curve, any case (default %s; %s for curve)",
+		algNames(signing), algNames(curve), sd, cd)
+}
+
+func algForFlag(pre nkeys.PrefixByte, algName string) nkeys.Alg {
+	algs, def := algsFor(pre)
+	algName = strings.TrimSpace(algName)
+	if algName == "" {
+		return def
 	}
 	alg, err := nkeys.ParseAlg(algName)
-	if err != nil {
-		if pre == nkeys.PrefixByteCurve {
-			log.Fatalf("Curve keys support -alg [xwing-ml-dsa-44|x25519] (got %q)", algName)
-		}
-		log.Fatalf("Unknown algorithm %q; expected [ml-dsa-44|ml-dsa-65|ml-dsa-87|ed25519]", algName)
-	}
-	if pre == nkeys.PrefixByteCurve {
-		if alg != nkeys.AlgXWingMLDSA44 && alg != nkeys.AlgX25519 {
-			log.Fatalf("Curve keys support -alg [xwing-ml-dsa-44|x25519] (got %q)", algName)
-		}
-		return alg
-	}
-	if !alg.CanVerify() {
-		log.Fatalf("Unknown algorithm %q; expected [ml-dsa-44|ml-dsa-65|ml-dsa-87|ed25519]", algName)
+	if err != nil || !slices.Contains(algs, alg) {
+		log.Fatalf("%s keys support -alg %s (got %q)", pre, algNames(algs), algName)
 	}
 	return alg
 }
