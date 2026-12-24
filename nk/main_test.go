@@ -497,3 +497,24 @@ func TestNKSealOpenFIPS(t *testing.T) {
 		t.Fatalf("-seal with x25519 in fips mode: %v\n%s", err, out)
 	}
 }
+
+func TestGetVersionUsesLinkerVersion(t *testing.T) {
+	orig := Version
+	defer func() { Version = orig }()
+
+	Version = "v9.9.9"
+	if v := getVersion(); v != "v9.9.9" {
+		t.Fatalf("expected linker version v9.9.9, got %q", v)
+	}
+}
+
+func TestGetVersionFallbackIsNonEmpty(t *testing.T) {
+	orig := Version
+	defer func() { Version = orig }()
+
+	// Simulates a `go install ...@version` build where ldflags did not set Version.
+	Version = ""
+	if v := getVersion(); v == "" {
+		t.Fatal("expected a non-empty fallback version when Version is unset")
+	}
+}
